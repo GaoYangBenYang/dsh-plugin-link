@@ -80,6 +80,7 @@ export class WeixinAdapter {
     adapterStatus = { connected: false, detail: '未启动', lastEventAt: 0 };
     closed = false;
     polling = false;
+    control;
     buf = '';
     token = '';
     baseUrl = '';
@@ -118,11 +119,13 @@ export class WeixinAdapter {
         return { channel_version: this.config.appVersion, bot_agent: this.config.botAgent };
     }
     async request(method, endpoint, body, { auth = true, timeoutMs = 20_000, baseUrl = this.baseUrl } = {}) {
+        const timeoutSignal = AbortSignal.timeout(timeoutMs);
+        const signal = this.control === undefined ? timeoutSignal : AbortSignal.any([timeoutSignal, this.control.signal]);
         const response = await fetch(`${baseUrl}${endpoint}`, {
             method,
             headers: this.headers(auth),
             ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-            signal: AbortSignal.timeout(timeoutMs),
+            signal,
         });
         const raw = await response.text();
         let payload;
@@ -138,6 +141,8 @@ export class WeixinAdapter {
         return payload;
     }
     async start() {
+        this.closed = false;
+        this.control = new AbortController();
         const saved = this.store.bot('weixin');
         this.token = this.config.token || saved?.token || '';
         this.baseUrl = normalizeBaseUrl(saved?.baseUrl) || normalizeBaseUrl(this.config.baseUrl);
@@ -161,11 +166,25 @@ export class WeixinAdapter {
     }
     async stop() {
         this.closed = true;
+        this.control?.abort();
+        this.control = undefined;
         this.adapterStatus.connected = false;
         this.adapterStatus.detail = '已停止';
     }
+    /** 若另一个实例已完成扫码，直接采用磁盘上的 token，避免重复生成二维码。 */
+    adoptSavedToken() {
+        const saved = this.store.refreshBot('weixin');
+        if (saved?.token === undefined || saved.token === '')
+            return false;
+        this.token = saved.token;
+        this.baseUrl = normalizeBaseUrl(saved.baseUrl) || this.baseUrl;
+        this.account = saved.ilinkBotId ?? this.account;
+        return true;
+    }
     /** 扫码登录：写二维码 SVG，轮询状态直到确认或超时。 */
     async login() {
+        if (this.adoptSavedToken())
+            return true;
         try {
             const created = await this.request('POST', '/ilink/bot/get_bot_qrcode?bot_type=3', {
                 local_token_list: [],
@@ -185,6 +204,12 @@ export class WeixinAdapter {
             const deadline = Date.now() + this.config.qrTimeoutMs;
             while (!this.closed && Date.now() < deadline) {
                 await sleep(2000);
+                if (this.closed)
+                    return false;
+                if (this.adoptSavedToken()) {
+                    this.log('检测到其它实例已保存 token，改用该凭据');
+                    return true;
+                }
                 let status;
                 try {
                     status = await this.request('GET', `/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qrToken)}`, undefined, { auth: false, timeoutMs: 15_000 });
@@ -193,6 +218,8 @@ export class WeixinAdapter {
                     this.log(`查询扫码状态失败，继续重试：${error.message}`);
                     continue;
                 }
+                if (this.closed)
+                    return false;
                 switch (status.status) {
                     case 'confirmed': {
                         const token = String(status.bot_token ?? '');
@@ -200,6 +227,8 @@ export class WeixinAdapter {
                             this.log('扫码已确认但未返回 bot_token');
                             return false;
                         }
+                        if (this.closed)
+                            return false;
                         this.token = token;
                         this.baseUrl = normalizeBaseUrl(status.baseurl) || this.baseUrl;
                         this.account = String(status.ilink_bot_id ?? 'weixin');
@@ -252,6 +281,8 @@ export class WeixinAdapter {
                     get_updates_buf: this.buf,
                     base_info: this.baseInfo(),
                 }, { timeoutMs });
+                if (this.closed)
+                    break;
                 const ret = payload.ret;
                 if (ret !== undefined && ret !== 0) {
                     if (ret === TOKEN_INVALID_RET) {
@@ -290,6 +321,8 @@ export class WeixinAdapter {
             this.adapterStatus.detail = '需要重新扫码登录';
     }
     async handleMessage(msg) {
+        if (this.closed)
+            return;
         const to = String(msg?.to_user_id ?? '');
         if (!to.endsWith('@im.bot'))
             return;

@@ -61,6 +61,20 @@ export class Store {
     bot(name) {
         return this.state.bots[name];
     }
+    /**
+     * 从磁盘重新读取某个 bot 记录。
+     * 扫码可能由另一个插件实例完成；本实例的启动快照里没有新 token，
+     * 只在登录循环里用它探测，不覆盖内存中的其它状态。
+     */
+    refreshBot(name) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+            return parsed?.bots?.[name];
+        }
+        catch {
+            return undefined;
+        }
+    }
     setBot(name, patch) {
         this.state.bots[name] = { ...(this.state.bots[name] ?? {}), ...patch };
         this.flush();

@@ -70,6 +70,7 @@ export class QqOfficialAdapter implements ChannelAdapter {
   private readonly sequences = new Map<string, number>()
 
   private socket: WebSocket | undefined
+  private control: AbortController | undefined
   private token: TokenState | undefined
   private sessionId: string | undefined
   private lastSeq: number | null = null
@@ -105,6 +106,7 @@ export class QqOfficialAdapter implements ChannelAdapter {
       return
     }
     this.closed = false
+    this.control = new AbortController()
     try {
       await this.openGateway()
     } catch (error) {
@@ -116,6 +118,8 @@ export class QqOfficialAdapter implements ChannelAdapter {
 
   async stop(): Promise<void> {
     this.closed = true
+    this.control?.abort()
+    this.control = undefined
     if (this.reconnectTimer !== undefined) clearTimeout(this.reconnectTimer)
     if (this.heartbeat !== undefined) clearInterval(this.heartbeat)
     this.heartbeat = undefined
@@ -148,11 +152,13 @@ export class QqOfficialAdapter implements ChannelAdapter {
     let lastError: Error | undefined
     for (const endpoint of TOKEN_ENDPOINTS) {
       try {
+        const timeoutSignal = AbortSignal.timeout(20_000)
+        const signal = this.control === undefined ? timeoutSignal : AbortSignal.any([timeoutSignal, this.control.signal])
         const response = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ appId: this.config.appId, clientSecret: this.config.clientSecret }),
-          signal: AbortSignal.timeout(20_000),
+          signal,
         })
         const payload = await response.json() as { access_token?: unknown; expires_in?: unknown; message?: unknown }
         const token = text(payload.access_token)
@@ -172,6 +178,8 @@ export class QqOfficialAdapter implements ChannelAdapter {
   /** 发一个 REST 请求；401 时刷新 token 重试一次。 */
   private async request(method: string, endpoint: string, body?: unknown, retried = false): Promise<any> {
     const token = await this.accessToken()
+    const timeoutSignal = AbortSignal.timeout(20_000)
+    const signal = this.control === undefined ? timeoutSignal : AbortSignal.any([timeoutSignal, this.control.signal])
     const response = await fetch(`${this.restBase}${endpoint}`, {
       method,
       headers: {
@@ -179,7 +187,7 @@ export class QqOfficialAdapter implements ChannelAdapter {
         Authorization: `QQBot ${token}`,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
+      signal,
     })
     const raw = await response.text()
     let payload: any = {}
@@ -325,6 +333,7 @@ export class QqOfficialAdapter implements ChannelAdapter {
   }
 
   private async dispatch(type: string | undefined, data: any): Promise<void> {
+    if (this.closed) return
     if (type === 'READY') {
       this.sessionId = text(data?.session_id)
       this.adapterStatus.connected = true
@@ -384,6 +393,7 @@ export class QqOfficialAdapter implements ChannelAdapter {
   }
 
   private async emit(message: InboundMessage): Promise<void> {
+    if (this.closed) return
     this.adapterStatus.lastEventAt = Date.now()
     this.log(`QQ 收到 ${message.peer.kind === 'group' ? '群' : '私聊'}消息：${shortId(message.userId)}`)
     for (const handler of this.handlers) await handler(message)
@@ -430,6 +440,7 @@ export class QqOfficialAdapter implements ChannelAdapter {
   }
 
   async sendText(peer: OutboundPeer, content: string): Promise<void> {
+    if (this.closed) throw new Error('QQ 适配器已停止')
     const endpoint = peer.kind === 'group'
       ? `/v2/groups/${encodeURIComponent(peer.id)}/messages`
       : `/v2/users/${encodeURIComponent(peer.userId || peer.id)}/messages`

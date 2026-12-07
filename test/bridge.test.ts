@@ -201,6 +201,14 @@ test('QQ 群聊消息进入会话（官方群消息只在被 @ 时到达）', as
   await waitFor(() => harness.prompts.length === 1)
 })
 
+test('stop 之后旧实例不再处理消息', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  await harness.bridge.stop()
+  await harness.adapter.handler?.(inbound({ messageId: 'after-stop' }))
+  await tick(30)
+  assert.equal(harness.prompts.length, 0)
+})
+
 test('审批请求转发到聊天，回复「允许」后返回 allowed-once', async () => {
   const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
   void harness.adapter.handler?.(inbound())

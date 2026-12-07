@@ -24,6 +24,7 @@ export class Bridge {
     interactions = new Map();
     disposers = [];
     startedAt = Date.now();
+    disposed = false;
     constructor(options) {
         this.options = options;
     }
@@ -43,6 +44,7 @@ export class Bridge {
         return this.options.log;
     }
     start(adapters) {
+        this.disposed = false;
         this.disposers.push(this.ctx.on('session/event', (session, event) => this.onSessionEvent(session, event)));
         this.disposers.push(this.ctx.on('approval/request', (request, next) => this.onApproval(request, next)));
         this.disposers.push(this.ctx.on('user-questions/request', (request, next) => this.onQuestion(request, next)));
@@ -57,6 +59,7 @@ export class Bridge {
         this.log(`已启动，渠道：${enabled.length === 0 ? '无' : enabled.join(', ')}`);
     }
     async stop() {
+        this.disposed = true;
         for (const adapter of this.adapters.values()) {
             try {
                 await adapter.stop();
@@ -113,6 +116,8 @@ export class Bridge {
         return state;
     }
     async handle(message) {
+        if (this.disposed)
+            return;
         const text = String(message.text ?? '').trim();
         if (!this.store.markSeen(`${message.channel}:${message.messageId}`))
             return;
@@ -201,6 +206,11 @@ export class Bridge {
             sessionId = await this.ensureSession(state);
         }
         catch (error) {
+            if (this.isStaleContext(error)) {
+                this.log(`${state.channel} 实例已失效（插件已重载），停止该适配器以避免重复回复`);
+                void this.adapters.get(state.channel)?.stop();
+                return;
+            }
             await this.sendText(state, `无法创建会话：${error.message}`);
             return;
         }
@@ -242,6 +252,11 @@ export class Bridge {
                     clearTimeout(state.pending.timer);
                 state.pending = undefined;
             }
+            if (this.isStaleContext(error)) {
+                this.log(`${state.channel} 实例已失效（插件已重载），停止该适配器以避免重复回复`);
+                void this.adapters.get(state.channel)?.stop();
+                return;
+            }
             await this.sendText(state, `消息未被接受：${error.message}`);
             return;
         }
@@ -260,6 +275,8 @@ export class Bridge {
         await this.sendChunks(state, text);
     }
     onSessionEvent(session, event) {
+        if (this.disposed)
+            return;
         const key = this.sessionIndex.get(session.id);
         if (key === undefined)
             return;
@@ -317,6 +334,8 @@ export class Bridge {
         }
     }
     async onApproval(request, next) {
+        if (this.disposed)
+            return next();
         const key = this.sessionIndex.get(request.agent?.session?.id ?? '');
         if (key === undefined)
             return next();
@@ -339,6 +358,8 @@ export class Bridge {
         return answer === undefined ? 'rejected' : answer.kind;
     }
     async onQuestion(request, next) {
+        if (this.disposed)
+            return next();
         const key = this.sessionIndex.get(request.agent?.session?.id ?? '');
         if (key === undefined)
             return next();
@@ -504,7 +525,14 @@ export class Bridge {
                 : {}),
         };
     }
+    /** Cordis 在插件卸载后拒绝服务访问；这不是用户可见的业务错误。 */
+    isStaleContext(error) {
+        const message = String(error?.message ?? '');
+        return message.includes('inactive context') || message.includes('cannot get required service');
+    }
     async sendText(state, text) {
+        if (this.disposed)
+            return;
         const adapter = this.adapters.get(state.channel);
         if (adapter === undefined)
             return;

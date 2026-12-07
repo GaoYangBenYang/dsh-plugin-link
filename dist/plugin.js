@@ -49,9 +49,31 @@ export function applyPlugin(ctx, rawConfig) {
         adapters.push(new WeixinAdapter({ config, store, log, stateDir }));
     if (config.qq.enabled)
         adapters.push(new QqOfficialAdapter({ config: config.qq, log }));
+    // HMR 会先加载新代再卸载旧代；用 globalThis 登记，确保同一渠道只有一代理在跑，
+    // 避免两个实例抢同一个 bot、并用已失效的 Cordis 上下文处理消息。
+    const registry = globalThis;
+    const previous = registry.__dshClawAdapters;
+    if (previous !== undefined) {
+        for (const adapter of previous)
+            void adapter.stop();
+    }
+    registry.__dshClawAdapters = adapters;
+    const dispose = () => {
+        if (registry.__dshClawAdapters === adapters)
+            delete registry.__dshClawAdapters;
+        return bridge.stop();
+    };
+    if (typeof ctx.effect === 'function') {
+        ctx.effect(() => {
+            bridge.start(adapters);
+            log(`状态目录：${stateDir}`);
+            return dispose;
+        });
+        return () => { };
+    }
     bridge.start(adapters);
     log(`状态目录：${stateDir}`);
     return () => {
-        void bridge.stop();
+        void dispose();
     };
 }

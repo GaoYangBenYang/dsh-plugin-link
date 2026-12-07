@@ -96,6 +96,7 @@ export class Bridge {
   private readonly interactions = new Map<string, Interaction>()
   private readonly disposers: Array<() => void> = []
   private readonly startedAt = Date.now()
+  private disposed = false
 
   constructor(private readonly options: BridgeOptions) {}
 
@@ -120,6 +121,7 @@ export class Bridge {
   }
 
   start(adapters: ChannelAdapter[]): void {
+    this.disposed = false
     this.disposers.push(this.ctx.on('session/event', (session: SessionLike, event: SessionEventLike) => this.onSessionEvent(session, event)))
     this.disposers.push(this.ctx.on('approval/request', (request: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>) => this.onApproval(request, next)))
     this.disposers.push(this.ctx.on('user-questions/request', (request: AskUserQuestionRequestLike, next: () => Promise<AskUserQuestionAnswer>) => this.onQuestion(request, next)))
@@ -136,6 +138,7 @@ export class Bridge {
   }
 
   async stop(): Promise<void> {
+    this.disposed = true
     for (const adapter of this.adapters.values()) {
       try {
         await adapter.stop()
@@ -188,6 +191,7 @@ export class Bridge {
   }
 
   async handle(message: InboundMessage): Promise<void> {
+    if (this.disposed) return
     const text = String(message.text ?? '').trim()
     if (!this.store.markSeen(`${message.channel}:${message.messageId}`)) return
 
@@ -281,6 +285,11 @@ export class Bridge {
     try {
       sessionId = await this.ensureSession(state)
     } catch (error) {
+      if (this.isStaleContext(error)) {
+        this.log(`${state.channel} 实例已失效（插件已重载），停止该适配器以避免重复回复`)
+        void this.adapters.get(state.channel)?.stop()
+        return
+      }
       await this.sendText(state, `无法创建会话：${(error as Error).message}`)
       return
     }
@@ -323,6 +332,11 @@ export class Bridge {
         if (state.pending.timer !== undefined) clearTimeout(state.pending.timer)
         state.pending = undefined
       }
+      if (this.isStaleContext(error)) {
+        this.log(`${state.channel} 实例已失效（插件已重载），停止该适配器以避免重复回复`)
+        void this.adapters.get(state.channel)?.stop()
+        return
+      }
       await this.sendText(state, `消息未被接受：${(error as Error).message}`)
       return
     }
@@ -345,6 +359,7 @@ export class Bridge {
   }
 
   private onSessionEvent(session: SessionLike, event: SessionEventLike): void {
+    if (this.disposed) return
     const key = this.sessionIndex.get(session.id)
     if (key === undefined) return
     const state = this.states.get(key)
@@ -391,6 +406,7 @@ export class Bridge {
   }
 
   private async onApproval(request: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome> {
+    if (this.disposed) return next()
     const key = this.sessionIndex.get(request.agent?.session?.id ?? '')
     if (key === undefined) return next()
     const state = this.states.get(key)
@@ -414,6 +430,7 @@ export class Bridge {
   }
 
   private async onQuestion(request: AskUserQuestionRequestLike, next: () => Promise<AskUserQuestionAnswer>): Promise<AskUserQuestionAnswer> {
+    if (this.disposed) return next()
     const key = this.sessionIndex.get(request.agent?.session?.id ?? '')
     if (key === undefined) return next()
     const state = this.states.get(key)
@@ -586,7 +603,14 @@ export class Bridge {
     }
   }
 
+  /** Cordis 在插件卸载后拒绝服务访问；这不是用户可见的业务错误。 */
+  private isStaleContext(error: unknown): boolean {
+    const message = String((error as Error | undefined)?.message ?? '')
+    return message.includes('inactive context') || message.includes('cannot get required service')
+  }
+
   private async sendText(state: PeerState, text: string): Promise<void> {
+    if (this.disposed) return
     const adapter = this.adapters.get(state.channel)
     if (adapter === undefined) return
     await this.waitForRate(state)

@@ -168,6 +168,7 @@ export interface AskUserQuestionRequestLike {
 export interface DshContext {
   logger?: DshLogger | ((name: string) => DshLogger)
   on(event: string, listener: (...args: any[]) => any): () => void
+  effect?(callback: () => () => void | Promise<void>): unknown
   sessionController: SessionControllerLike
 }
 

@@ -106,6 +106,7 @@ export class WeixinAdapter implements ChannelAdapter {
 
   private closed = false
   private polling = false
+  private control: AbortController | undefined
   private buf = ''
   private token = ''
   private baseUrl = ''
@@ -155,11 +156,13 @@ export class WeixinAdapter implements ChannelAdapter {
     body?: unknown,
     { auth = true, timeoutMs = 20_000, baseUrl = this.baseUrl }: { auth?: boolean; timeoutMs?: number; baseUrl?: string } = {},
   ): Promise<any> {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs)
+    const signal = this.control === undefined ? timeoutSignal : AbortSignal.any([timeoutSignal, this.control.signal])
     const response = await fetch(`${baseUrl}${endpoint}`, {
       method,
       headers: this.headers(auth),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     })
     const raw = await response.text()
     let payload: any
@@ -175,6 +178,8 @@ export class WeixinAdapter implements ChannelAdapter {
   }
 
   async start(): Promise<void> {
+    this.closed = false
+    this.control = new AbortController()
     const saved = this.store.bot('weixin')
     this.token = this.config.token || saved?.token || ''
     this.baseUrl = normalizeBaseUrl(saved?.baseUrl) || normalizeBaseUrl(this.config.baseUrl)
@@ -197,12 +202,25 @@ export class WeixinAdapter implements ChannelAdapter {
 
   async stop(): Promise<void> {
     this.closed = true
+    this.control?.abort()
+    this.control = undefined
     this.adapterStatus.connected = false
     this.adapterStatus.detail = '已停止'
   }
 
+  /** 若另一个实例已完成扫码，直接采用磁盘上的 token，避免重复生成二维码。 */
+  private adoptSavedToken(): boolean {
+    const saved = this.store.refreshBot('weixin')
+    if (saved?.token === undefined || saved.token === '') return false
+    this.token = saved.token
+    this.baseUrl = normalizeBaseUrl(saved.baseUrl) || this.baseUrl
+    this.account = saved.ilinkBotId ?? this.account
+    return true
+  }
+
   /** 扫码登录：写二维码 SVG，轮询状态直到确认或超时。 */
   private async login(): Promise<boolean> {
+    if (this.adoptSavedToken()) return true
     try {
       const created = await this.request('POST', '/ilink/bot/get_bot_qrcode?bot_type=3', {
         local_token_list: [],
@@ -223,6 +241,11 @@ export class WeixinAdapter implements ChannelAdapter {
       const deadline = Date.now() + this.config.qrTimeoutMs
       while (!this.closed && Date.now() < deadline) {
         await sleep(2000)
+        if (this.closed) return false
+        if (this.adoptSavedToken()) {
+          this.log('检测到其它实例已保存 token，改用该凭据')
+          return true
+        }
         let status: any
         try {
           status = await this.request(
@@ -235,6 +258,7 @@ export class WeixinAdapter implements ChannelAdapter {
           this.log(`查询扫码状态失败，继续重试：${(error as Error).message}`)
           continue
         }
+        if (this.closed) return false
         switch (status.status) {
           case 'confirmed': {
             const token = String(status.bot_token ?? '')
@@ -242,6 +266,7 @@ export class WeixinAdapter implements ChannelAdapter {
               this.log('扫码已确认但未返回 bot_token')
               return false
             }
+            if (this.closed) return false
             this.token = token
             this.baseUrl = normalizeBaseUrl(status.baseurl) || this.baseUrl
             this.account = String(status.ilink_bot_id ?? 'weixin')
@@ -292,6 +317,7 @@ export class WeixinAdapter implements ChannelAdapter {
           get_updates_buf: this.buf,
           base_info: this.baseInfo(),
         }, { timeoutMs })
+        if (this.closed) break
         const ret: unknown = payload.ret
         if (ret !== undefined && ret !== 0) {
           if (ret === TOKEN_INVALID_RET) {
@@ -325,6 +351,7 @@ export class WeixinAdapter implements ChannelAdapter {
   }
 
   private async handleMessage(msg: any): Promise<void> {
+    if (this.closed) return
     const to = String(msg?.to_user_id ?? '')
     if (!to.endsWith('@im.bot')) return
     const from = String(msg.from_user_id ?? '')

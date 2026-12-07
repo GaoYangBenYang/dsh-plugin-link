@@ -37,6 +37,7 @@ export class QqOfficialAdapter {
     replyRecords = new Map();
     sequences = new Map();
     socket;
+    control;
     token;
     sessionId;
     lastSeq = null;
@@ -68,6 +69,7 @@ export class QqOfficialAdapter {
             return;
         }
         this.closed = false;
+        this.control = new AbortController();
         try {
             await this.openGateway();
         }
@@ -79,6 +81,8 @@ export class QqOfficialAdapter {
     }
     async stop() {
         this.closed = true;
+        this.control?.abort();
+        this.control = undefined;
         if (this.reconnectTimer !== undefined)
             clearTimeout(this.reconnectTimer);
         if (this.heartbeat !== undefined)
@@ -111,11 +115,13 @@ export class QqOfficialAdapter {
         let lastError;
         for (const endpoint of TOKEN_ENDPOINTS) {
             try {
+                const timeoutSignal = AbortSignal.timeout(20_000);
+                const signal = this.control === undefined ? timeoutSignal : AbortSignal.any([timeoutSignal, this.control.signal]);
                 const response = await fetch(endpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ appId: this.config.appId, clientSecret: this.config.clientSecret }),
-                    signal: AbortSignal.timeout(20_000),
+                    signal,
                 });
                 const payload = await response.json();
                 const token = text(payload.access_token);
@@ -135,6 +141,8 @@ export class QqOfficialAdapter {
     /** 发一个 REST 请求；401 时刷新 token 重试一次。 */
     async request(method, endpoint, body, retried = false) {
         const token = await this.accessToken();
+        const timeoutSignal = AbortSignal.timeout(20_000);
+        const signal = this.control === undefined ? timeoutSignal : AbortSignal.any([timeoutSignal, this.control.signal]);
         const response = await fetch(`${this.restBase}${endpoint}`, {
             method,
             headers: {
@@ -142,7 +150,7 @@ export class QqOfficialAdapter {
                 Authorization: `QQBot ${token}`,
             },
             ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-            signal: AbortSignal.timeout(20_000),
+            signal,
         });
         const raw = await response.text();
         let payload = {};
@@ -290,6 +298,8 @@ export class QqOfficialAdapter {
         }
     }
     async dispatch(type, data) {
+        if (this.closed)
+            return;
         if (type === 'READY') {
             this.sessionId = text(data?.session_id);
             this.adapterStatus.connected = true;
@@ -348,6 +358,8 @@ export class QqOfficialAdapter {
         });
     }
     async emit(message) {
+        if (this.closed)
+            return;
         this.adapterStatus.lastEventAt = Date.now();
         this.log(`QQ 收到 ${message.peer.kind === 'group' ? '群' : '私聊'}消息：${shortId(message.userId)}`);
         for (const handler of this.handlers)
@@ -396,6 +408,8 @@ export class QqOfficialAdapter {
         return next;
     }
     async sendText(peer, content) {
+        if (this.closed)
+            throw new Error('QQ 适配器已停止');
         const endpoint = peer.kind === 'group'
             ? `/v2/groups/${encodeURIComponent(peer.id)}/messages`
             : `/v2/users/${encodeURIComponent(peer.userId || peer.id)}/messages`;
