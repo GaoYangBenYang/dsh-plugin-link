@@ -742,12 +742,12 @@ window.__ModuleLoader__.load({
           className: 'dsh-link-card',
           role: 'dialog',
           'aria-modal': 'true',
-          'aria-label': 'Link 渠道桥',
+          'aria-label': 'Link',
         }, [
           h('div', { key: 'head', className: 'dsh-link-head' }, [
             h('div', { key: 'main' }, [
-              h('div', { key: 't', className: 'dsh-link-title' }, 'Link 渠道桥'),
-              h('div', { key: 's', className: 'dsh-link-sub' }, '微信 iLink · QQ 官方机器人'),
+              h('div', { key: 't', className: 'dsh-link-title' }, 'Link'),
+              h('div', { key: 's', className: 'dsh-link-sub' }, '微信 · QQ 机器人'),
             ]),
             h('button', {
               key: 'close',
@@ -809,7 +809,7 @@ window.__ModuleLoader__.load({
           type: 'button',
           className: 'dsh-link-seat',
           title: `Link：微信${weixinView.label}，QQ${qqView.label}`,
-          'aria-label': `打开 Link 渠道桥：微信${weixinView.label}，QQ${qqView.label}`,
+          'aria-label': `打开 Link ：微信${weixinView.label}，QQ${qqView.label}`,
           onClick: function () { setOpen(true) },
         }, [
           h('span', { key: 'brand', className: 'dsh-link-seat-brand' }, 'Link'),

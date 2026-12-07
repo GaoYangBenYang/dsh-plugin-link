@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+.idea
 package-lock.json
 *.tmp
 .DS_Store
@@ -9,3 +10,4 @@ Thumbs.db
 state.json
 wechat-qr.svg
 wechat-qr.txt
+HANDOFF.md
