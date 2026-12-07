@@ -65,6 +65,7 @@ div:has(> [data-slot='sidebar.footer.action']) { flex-wrap: wrap; }
   flex: 0 0 100%;
   width: 100%;
   min-width: 0;
+  height: 32px;
   margin: 0;
 }
 .claw-seat {
@@ -73,10 +74,11 @@ div:has(> [data-slot='sidebar.footer.action']) { flex-wrap: wrap; }
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 44px;
-  padding: 6px 10px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 6px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 8px;
   background: transparent;
   color: var(--claw-fg);
   font-family: var(--claw-font);
