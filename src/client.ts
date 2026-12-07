@@ -52,27 +52,42 @@ const CSS = `
     color-scheme: dark;
   }
 }
+/* 与 deepseek-usage 相同的做法：让 footer 动作容器可换行，入口独占一整行。 */
+div:has(> [data-slot='sidebar.footer.action']) { flex-wrap: wrap; }
+.claw-seat-layer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 0 100%;
+  width: 100%;
+  min-width: 0;
+  margin: 8px 0 0;
+}
 .claw-seat {
   appearance: none;
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 36px;
-  padding: 7px 10px;
+  min-height: 44px;
+  padding: 6px 10px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 12px;
   background: transparent;
+  color: var(--claw-fg);
+  font-family: var(--claw-font);
+  font-size: 13px;
+  text-align: left;
   cursor: pointer;
   transition: background-color .15s ease;
 }
 .claw-seat:hover { background: var(--claw-hover); }
 .claw-seat:active { background: var(--claw-soft); }
 .claw-seat:focus { outline: none; }
-.claw-seat:focus-visible { outline: 2px solid var(--claw-accent); outline-offset: 1px; }
+.claw-seat:focus-visible { outline: 2px solid var(--claw-accent); outline-offset: -2px; }
 .claw-seat-brand {
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 650;
   line-height: 1;
   color: var(--claw-fg);
@@ -91,22 +106,31 @@ const CSS = `
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
   color: var(--claw-muted);
   white-space: nowrap;
 }
-.claw-seat--rail {
-  gap: 8px;
-  padding: 8px 0;
+.claw-seat-layer--rail {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin: 0;
 }
-.claw-seat--rail .claw-seat-channels {
-  margin: 0 auto;
+.claw-seat-layer--rail .claw-seat {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
   justify-content: center;
-  flex-wrap: nowrap;
+  border-radius: 50%;
 }
-.claw-seat--rail .claw-seat-brand,
-.claw-seat--rail .claw-seat-channel-label { display: none; }
+.claw-seat-layer--rail .claw-seat-channels {
+  margin: 0;
+  justify-content: center;
+}
+.claw-seat-layer--rail .claw-seat-brand,
+.claw-seat-layer--rail .claw-seat-channel-label { display: none; }
 .claw-dot {
   width: 8px;
   height: 8px;
@@ -744,11 +768,13 @@ window.__ModuleLoader__.load({
         ])
       }
 
-      return h('div', { className: 'claw', style: { width: '100%' } }, [
+      return h('div', {
+        className: rail ? 'claw claw-seat-layer claw-seat-layer--rail' : 'claw claw-seat-layer',
+      }, [
         h('button', {
           key: 'btn',
           type: 'button',
-          className: rail ? 'claw-seat claw-seat--rail' : 'claw-seat',
+          className: 'claw-seat',
           title: `Claw：微信${weixinView.label}，QQ${qqView.label}`,
           'aria-label': `打开 Claw 渠道桥：微信${weixinView.label}，QQ${qqView.label}`,
           onClick: function () { setOpen(true) },
