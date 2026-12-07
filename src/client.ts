@@ -61,7 +61,7 @@ div:has(> [data-slot='sidebar.footer.action']) { flex-wrap: wrap; }
   flex: 0 0 100%;
   width: 100%;
   min-width: 0;
-  margin: 8px 0 0;
+  margin: 0;
 }
 .claw-seat {
   appearance: none;
