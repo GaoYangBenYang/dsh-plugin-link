@@ -6,7 +6,7 @@
 
 `dsh-plugin-link` 是 DeepSeek Harness（DSH）的 **Host 插件**，用 **TypeScript** 实现：把微信 iLink 与 QQ 官方机器人接入本地 DSH，让用户不在电脑前也能用聊天软件与本机 Agent 对话。渠道适配器只做协议归一化，Agent 仍是 DSH 自己的会话。
 
-**当前阶段：v0.5.0。** 由 `dsh-plugin-claw` 更名为 `dsh-plugin-link`，默认状态目录同步改名并自动迁移旧目录。已实现：配置归一化、权限与配对、首次管理员引导、peer→Session 映射、prompt 投递、回合收集、分片发送、审批/提问转发、微信 iLink 扫码与长轮询、QQ 官方 Bot WebSocket 与 REST 发送，以及**侧边栏 Link 面板**（双渠道指示灯、按渠道分页、微信二维码预览/重置、QQ AppID 配置）。真实微信扫码往返与 QQ 官方 AppID 联调仍待实测；改动目录结构或命令时必须同步更新本文件。
+**当前阶段：v0.5.0。** 由 `dsh-plugin-claw` 更名为 `dsh-plugin-link`，默认状态目录同步改名并自动迁移旧目录。已实现：配置归一化、权限与配对、首次管理员引导、peer→Session 映射、prompt 投递、回合收集、分片发送、审批/提问转发、微信 iLink 扫码与长轮询、QQ 官方 Bot WebSocket 与 REST 发送，以及**侧边栏 Link 面板**（双渠道指示灯、按渠道分页、微信二维码预览/重置、QQ AppID 配置）。真实微信往返已验证（2026-12-07，手机 ↔ DSH ↔ 手机三轮）；QQ 官方 AppID 联调仍待实测；改动目录结构或命令时必须同步更新本文件。
 
 ## 2. 硬性约束（不可协商）
 
@@ -62,7 +62,7 @@ dist/                 # tsc 产物（本地构建，git 忽略；DSH 加载它�
 
 ### 3.2 会话映射
 
-- 映射键：`channel:account:peer`（私聊按人；群聊按「群 + 发送者」）。
+- 映射键：`channel:account:peer`（私聊按人；群聊按「群 + 发送者」）。现状：私聊键里用 `dm` 占位、不含用户 ID，见待办第 3 项。
 - 每个键最多一个活跃 Session；首次消息创建，`/new` 换新，`/stop` 取消当前轮。
 - 映射持久化在 `<DSH_HOME>/dsh-plugin-link/state.json`。**这是对 `ctx.storageDomain` 的显式例外**：storageDomain 需要 schemastery/zod 依赖，与「零运行时依赖」冲突；写入走临时文件 + rename。
 - 从旧版升级时默认目录自动迁移：`<DSH_HOME>/dsh-plugin-claw` → `dsh-plugin-link`；自定义 `stateDir` 不迁移。
@@ -96,7 +96,7 @@ DSH 升级后必须重新核对，内部 API 不保证跨版本稳定：
 
 | 渠道 | 接入方式 | 状态 |
 | --- | --- | --- |
-| 微信 | 腾讯 iLink 长轮询，扫码得 `bot_token`，仅私聊 | **已实现**；扫码已验证，真实收发往返待扫后实测 |
+| 微信 | 腾讯 iLink 长轮询，扫码得 `bot_token`，仅私聊 | **已实现**；扫码与真实收发往返均已验证（2026-12-07） |
 | 微信 | 企业微信长连接 / 公众号回调 / PC hook | 不采用（已确认账号有 ClawBot 入口） |
 | QQ | 官方 Bot WebSocket + REST（q.qq.com） | **已实现**；待 AppID/AppSecret 联调，需沙箱或审核 |
 | QQ | NapCat / LLOneBot / OneBot 11 | **已移除**，不再支持 |
@@ -170,10 +170,12 @@ node --test build/test/*.test.js
 
 待办（按顺序）：
 
-1. **真实微信往返**：扫描 `wechat-qr.svg`，发一条消息，确认「收到 → 一轮 → 回复」与分片。
-2. **QQ 官方联调**：在 q.qq.com 建机器人 → 填 `qq.appId`/`qq.clientSecret` → 私聊与群 @ 验证。
-3. **`need_verifycode` 交互**：微信扫码要求配对数字时当前会中止，需要补输入通道。
-4. **`member` 工具白名单**：群内成员目前与 owner 工具面相同。
-5. **QQ 富媒体**：图片发送需要先上传换 `file_info`，当前只做文本。
+1. **长回答分片真机验证**：让微信侧要一段超过单条上限的回复，确认分片顺序、间隔与完整性（真实往返已于 2026-12-07 通过）。
+2. **排查 17:13 一次入站丢失**：复现时看 `/status` 的 `lastPollAt` / `pollCount` 是否停更，再决定加长轮询看门狗还是查 `to_user_id` 过滤。
+3. **私聊映射按人**：会话键 `channel:account:dm` 不含用户 ID，QQ 多个 openid 私聊会串会话；改为按人映射并迁移旧键。
+4. **QQ 官方联调**：在 q.qq.com 建机器人 → 填 `qq.appId`/`qq.clientSecret` → 私聊与群 @ 验证。
+5. **`need_verifycode` 交互**：微信扫码要求配对数字时当前会中止，需要补输入通道。
+6. **`member` 工具白名单**：群内成员目前与 owner 工具面相同。
+7. **QQ 富媒体**：图片发送需要先上传换 `file_info`，当前只做文本。
 
 未决问题：群内 `member` 的工具白名单具体包含哪些工具；是否需要按群设置独立工作目录。

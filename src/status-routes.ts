@@ -40,6 +40,10 @@ export interface StatusReport {
     hasToken: boolean
     account: string
     lastEventAt: number | null
+    /** 最近一次成功长轮询；与 lastEventAt 配合可区分「没人发消息」和「轮询停了」。 */
+    lastPollAt: number | null
+    pollCount: number
+    lastError: string | null
   }
   qq: {
     enabled: boolean
@@ -113,6 +117,9 @@ export function buildStatusReport(input: StatusInput): StatusReport {
       hasToken: typeof saved?.token === 'string' && saved.token !== '',
       account: saved?.ilinkBotId !== undefined ? shortId(saved.ilinkBotId, 4) : '',
       lastEventAt: weixinStatus?.lastEventAt ?? null,
+      lastPollAt: weixinStatus?.lastPollAt ?? null,
+      pollCount: weixinStatus?.pollCount ?? 0,
+      lastError: weixinStatus?.lastError ?? null,
     },
     qq: {
       enabled: config.qq.enabled,

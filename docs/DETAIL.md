@@ -1,4 +1,4 @@
-# Link 渠道桥
+# Link
 
 用微信或 QQ 与本地 DeepSeek Harness 对话。插件运行在 DSH Host 进程里，只建立出站连接：不需要公网 IP、域名、备案或入站端口。用 TypeScript 实现，运行时零第三方依赖。
 
@@ -94,11 +94,15 @@
 - 已通过：安装进 `desktop` profile 后插件行 `fiberPhase=active`；iLink `get_bot_qrcode` 真实返回并生成 SVG；未扫码时二维码过期后自动重新生成。
 - 已通过：`GET /status` 返回 200；`GET /wechat-qr.svg` 返回 SVG；`GET /weixin/reset` 返回 405、无 appId 的 `POST /qq/config` 返回 400、错误 Content-Type 返回 415；客户端在 `sidebar.footer.action` 槽位注册为 `dsh-plugin-link`（active）。
 - 已通过：更名后旧状态目录自动迁移为 `dsh-plugin-link`，登录态、会话数与管理员保留；`/api/dsh-plugin-link/*` 返回 200，旧 `/api/dsh-plugin-claw/*` 已注销。
-- 未验证：面板重置二维码/保存 QQ 配置后的真实链路（会改动登录态与凭据，留给用户操作）；扫码后的真实微信收发往返；QQ 官方 Bot 的真实 Token 换取、WebSocket 握手与收发。
+- 已通过：2026-12-07 微信真实往返三轮（17:09「你可以处理日常工作吗」、17:21「你好」、17:23「我要下班了」）：手机 → iLink 长轮询 → DSH 单轮 → 回复回到手机；17:21 那轮用户确认手机收到回复。
+- 已增强：`get_updates_buf` 按协议建议持久化到 `state.json`，重启后从上次游标继续；`/status` 的 `weixin` 段新增 `lastPollAt`、`pollCount`、`lastError`，用来区分「长轮询停摆」与「只是没人发消息」，响应仍不含 token。
+- 未验证：面板重置二维码/保存 QQ 配置后的真实链路（会改动登录态与凭据，留给用户操作）；长回答（超过单条上限）真实分片后能否完整到达手机；扫码遇 `need_verifycode` 的交互；QQ 官方 Bot 的真实 Token 换取、WebSocket 握手与收发。
 
 ## 已知限制
 
 - 微信 iLink 目前只有私聊；微信侧群聊能力标记为不可用。
+- 2026-12-07 17:13 出现一次入站消息未到达适配器（手机显示已发送，映射与会话都没有记录）；重启适配器后恢复正常，原因未定位。`/status` 已带 `lastPollAt` / `pollCount`：复现时若两个值停更，说明长轮询停摆；若仍在推进，则要查 `to_user_id` 过滤与平台投递。
+- 私聊的会话映射键是 `channel:account:dm`，不含用户 ID。微信只有一个授权用户时无影响，但 QQ 多个 openid 私聊会共用同一个 DSH 会话，后续要改成按人映射并做旧键迁移。
 - 微信扫码遇到 `need_verifycode`（要求配对数字）时当前版本会中止并等待重新扫码。
 - QQ 官方 Bot 的被动回复窗口是 60 分钟 / 私聊 4 次、群 5 次；同一 `msg_id + msg_seq` 会被去重，超限后只能用主动消息（用户可关闭）。
 - QQ 图片发送需要先上传换 `file_info`，当前只实现文本发送；入站图片已支持。

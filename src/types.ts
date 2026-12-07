@@ -64,6 +64,12 @@ export interface AdapterStatus {
   connected: boolean
   detail?: string
   lastEventAt?: number
+  /** 最近一次成功轮询的时间；用来区分「长轮询还活着」与「只是没人发消息」。 */
+  lastPollAt?: number
+  /** 成功轮询次数，便于判断轮询循环是否仍在推进。 */
+  pollCount?: number
+  /** 最近一次错误文本；成功轮询后清空。 */
+  lastError?: string
 }
 
 export interface ChannelAdapter {
@@ -256,6 +262,8 @@ export interface BotRecord {
   enabled?: boolean
   sandbox?: boolean
   confirmedAt?: string
+  /** iLink 长轮询游标；按协议建议持久化，重启后接着上次位置继续收消息。 */
+  getUpdatesBuf?: string
 }
 
 export interface PairingRecord {

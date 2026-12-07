@@ -26,17 +26,21 @@
 - 构建三套均通过：Host、client、test；`28` 项单元测试通过。
 - 安装后插件行 active；侧边栏 slot `dsh-plugin-link` active。
 - 更名时旧状态目录已自动迁移，登录态、peers、owners、QQ 配置保留。
-- `GET /api/dsh-plugin-link/status` 返回 200。
-- QQ 曾显示 `configured: true, connected: true`；凭据保存在 `<DSH_HOME>/dsh-plugin-link/state.json`，**不要在文档、日志或聊天中复述 token/AppSecret**。
-- 微信 `hasToken: true`；重启后 detail 先显示「已登录，开始轮询」，`connected` 需要稍等或发一条真实消息确认。
+- `GET /api/dsh-plugin-link/status` 返回 200；`weixin` 段新增 `lastPollAt` / `pollCount` / `lastError`（2026-12-07 加），响应仍不含 token。
+- **微信真实往返已通过（2026-12-07）**：17:09「你可以处理日常工作吗」、17:21「你好」、17:23「我要下班了」三轮，均为「手机消息 → DSH 单轮 → 回复回到手机」；17:21 那轮用户确认手机收到回复，17:23 是收到回复后连发的第二条，说明不是只收开机后的第一条。
+- iLink 长轮询游标 `get_updates_buf` 已持久化到 `state.json`，重启后从上次位置续传。
+- 2026-12-07 17:13 曾有一次入站消息未到达（手机显示已发送，映射与会话无记录），重启适配器后恢复，原因未定位；复现时先看 `/status` 的 `lastPollAt` / `pollCount` 是否停更。
+- QQ 显示 `configured: true, connected: true`；凭据保存在 `<DSH_HOME>/dsh-plugin-link/state.json`，**不要在文档、日志或聊天中复述 token/AppSecret**。
 
 ## 待办（按优先级）
 
-1. **微信真实往返**：手机扫码后发一条消息，确认「收到 → 一轮 → 回复」与长回答分片。
-2. **`need_verifycode` 交互**：扫码要求配对数字时当前会中止，需要补输入通道。
-3. **`member` 工具白名单**：群内成员目前与 owner 工具面相同。
-4. **QQ 富媒体**：图片发送需要先上传换 `file_info`，当前只做文本。
-5. 面板内补充更多配置项（可选）。
+1. **长回答分片真机验证**：在微信里要一段超过 1800 字的回复，确认分片顺序、间隔与内容完整。
+2. **排查 17:13 一次入站丢失**：复现时看 `/status` 的 `lastPollAt` / `pollCount`；若停更就给长轮询加看门狗（超时自动中止并重启轮询），若仍在推进则查 `to_user_id` 过滤与平台投递。
+3. **私聊映射按人**：会话键目前是 `channel:account:dm`，QQ 多个 openid 私聊会串同一个会话；改成含用户 ID 并迁移旧键。
+4. **`need_verifycode` 交互**：微信扫码要求配对数字时当前会中止，需要补输入通道。
+5. **`member` 工具白名单**：群内成员目前与 owner 工具面相同。
+6. **QQ 富媒体**：图片发送需要先上传换 `file_info`，当前只做文本。
+7. 面板内补充更多配置项（可选）。
 
 ## 关键约束（改动前必读）
 
@@ -44,6 +48,7 @@
 - 不手写用户 profile 的 `package.json` / `cordis.patch.yml` / `pnpm-lock.yaml`；安装、启停走 `plugin_manager`。
 - 写接口只接受回环 JSON POST，并校验同源 `Origin`；token / AppSecret 只落状态文件，不出现在响应或日志。
 - 状态目录：`<DSH_HOME>/dsh-plugin-link`；保留从旧 `dsh-plugin-claw` 自动迁移的逻辑。
+- `state.json` 里的 `getUpdatesBuf` 是 iLink 长轮询游标，用于重启续传；除非重新扫码，否则不要清空。
 - 环境变量：`DSH_LINK_*` 优先，旧 `DSH_CLAW_*` 仍兼容。
 
 ## 常用命令
@@ -59,10 +64,10 @@ node --test build/test/*.test.js
 
 ## 建议的接手顺序
 
-1. `npm test` 确认 28 项仍通过。
-2. 读 `GET http://127.0.0.1:<GUI端口>/api/dsh-plugin-link/status`，确认微信与 QQ 状态。
-3. 做微信真实收发验证；如需 QQ 联调，确认 AppID/Secret 已配置后再看网关连接。
-4. 从待办第 2 项开始继续。
+1. `node node_modules/typescript/bin/tsc -p tsconfig.test.json` 后 `node --test build/test/*.test.js`，确认 28 项通过（本机 `npm.ps1` 被执行策略拦截，用 node 直跑）。
+2. 读 `GET http://127.0.0.1:<GUI端口>/api/dsh-plugin-link/status`：微信 `lastPollAt` 应在近 40 秒内、`pollCount` 递增；停更即长轮询停摆。
+3. 微信真实收发已通过；如需再验，发一条消息看 `lastEventAt` 变化和对应会话文件是否新增回合。
+4. 从待办第 1 项开始继续。
 
 ## 旧会话说明
 

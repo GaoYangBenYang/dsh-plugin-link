@@ -184,6 +184,8 @@ export class WeixinAdapter implements ChannelAdapter {
     this.token = this.config.token || saved?.token || ''
     this.baseUrl = normalizeBaseUrl(saved?.baseUrl) || normalizeBaseUrl(this.config.baseUrl)
     this.account = saved?.ilinkBotId ?? 'weixin'
+    // 游标是 opaque 上下文，重启后沿用上次的位置，避免丢掉停机期间排队的消息。
+    this.buf = typeof saved?.getUpdatesBuf === 'string' ? saved.getUpdatesBuf : ''
 
     if (this.token === '') {
       // 二维码会过期：未扫码时循环刷新，保证用户随时打开文件都能扫到可用的码。
@@ -318,31 +320,48 @@ export class WeixinAdapter implements ChannelAdapter {
           base_info: this.baseInfo(),
         }, { timeoutMs })
         if (this.closed) break
+        // 协议里 ret 与 errcode 任一非 0 都视为失败，别只看 ret。
         const ret: unknown = payload.ret
-        if (ret !== undefined && ret !== 0) {
-          if (ret === TOKEN_INVALID_RET) {
+        const errcode: unknown = payload.errcode
+        const failure: unknown = ret !== undefined && ret !== 0
+          ? ret
+          : errcode !== undefined && errcode !== 0 ? errcode : undefined
+        if (failure !== undefined) {
+          if (failure === TOKEN_INVALID_RET) {
             this.log('微信 token 已失效，需要重新扫码')
             this.token = ''
+            this.buf = ''
+            this.store.setBot('weixin', { token: '', getUpdatesBuf: '' })
             this.adapterStatus.detail = 'token 失效'
             break
           }
-          if (ret === RATE_LIMIT_RET) {
+          if (failure === RATE_LIMIT_RET) {
             await sleep(3000)
             continue
           }
-          throw new Error(`getupdates ret=${String(ret)} ${String(payload.errmsg ?? '')}`)
+          throw new Error(`getupdates ret=${String(failure)} ${String(payload.errmsg ?? '')}`)
         }
-        if (typeof payload.get_updates_buf === 'string') this.buf = payload.get_updates_buf
+        const nextBuf = typeof payload.get_updates_buf === 'string' ? payload.get_updates_buf : ''
+        if (nextBuf !== '' && nextBuf !== this.buf) {
+          this.buf = nextBuf
+          this.persistBuf()
+        }
         this.adapterStatus.connected = true
         this.adapterStatus.detail = '轮询中'
+        this.adapterStatus.lastPollAt = Date.now()
+        this.adapterStatus.pollCount = (this.adapterStatus.pollCount ?? 0) + 1
+        this.adapterStatus.lastError = undefined
         const messages: unknown[] = Array.isArray(payload.msgs) ? payload.msgs : []
+        if (messages.length > 0) this.log(`微信长轮询返回 ${messages.length} 条消息`)
         for (const message of messages) await this.handleMessage(message as any)
       } catch (error) {
         if (this.closed) break
         if ((error as Error).name === 'TimeoutError' || (error as Error).name === 'AbortError') continue
+        const message = (error as Error).message
         this.adapterStatus.connected = false
-        this.adapterStatus.detail = (error as Error).message
-        this.log(`微信轮询失败：${(error as Error).message}`)
+        this.adapterStatus.detail = message
+        this.adapterStatus.lastError = message
+        this.log(`微信轮询失败：${message}`)
         await sleep(3000)
       }
     }
@@ -350,12 +369,28 @@ export class WeixinAdapter implements ChannelAdapter {
     if (!this.closed && this.token === '') this.adapterStatus.detail = '需要重新扫码登录'
   }
 
+  /** 持久化 get_updates_buf；写失败不打断轮询。 */
+  private persistBuf(): void {
+    try {
+      this.store.setBot('weixin', { getUpdatesBuf: this.buf })
+    } catch (error) {
+      this.log(`微信游标写入失败：${(error as Error).message}`)
+    }
+  }
+
   private async handleMessage(msg: any): Promise<void> {
     if (this.closed) return
     const to = String(msg?.to_user_id ?? '')
-    if (!to.endsWith('@im.bot')) return
+    if (!to.endsWith('@im.bot')) {
+      // 静默丢弃会让「消息到了但没反应」无法排查，至少留一条脱敏日志。
+      this.log(`微信消息目标不是本 bot（to=${shortId(to)}），已忽略`)
+      return
+    }
     const from = String(msg.from_user_id ?? '')
-    if (from === '') return
+    if (from === '') {
+      this.log('微信消息缺少 from_user_id，已忽略')
+      return
+    }
 
     let content = ''
     const imageItems: any[] = []
