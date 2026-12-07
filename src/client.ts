@@ -54,10 +54,9 @@ const CSS = `
 }
 .claw-seat {
   appearance: none;
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: center;
-  justify-content: center;
-  gap: 12px;
   width: 100%;
   min-height: 36px;
   padding: 7px 8px;
@@ -72,19 +71,15 @@ const CSS = `
 .claw-seat:focus { outline: none; }
 .claw-seat:focus-visible { outline: 2px solid var(--claw-accent); outline-offset: 1px; }
 .claw-seat-brand {
+  justify-self: center;
   font-size: 12px;
   font-weight: 650;
   line-height: 1;
   color: var(--claw-fg);
   letter-spacing: .01em;
 }
-.claw-seat-divider {
-  width: 1px;
-  height: 12px;
-  background: var(--claw-border);
-  flex: 0 0 auto;
-}
 .claw-seat-channel {
+  justify-self: center;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -94,11 +89,12 @@ const CSS = `
   white-space: nowrap;
 }
 .claw-seat--rail {
+  display: flex;
+  justify-content: center;
   gap: 8px;
   padding: 8px 0;
 }
 .claw-seat--rail .claw-seat-brand,
-.claw-seat--rail .claw-seat-divider,
 .claw-seat--rail .claw-seat-channel-label { display: none; }
 .claw-dot {
   width: 8px;
@@ -747,7 +743,6 @@ window.__ModuleLoader__.load({
           onClick: function () { setOpen(true) },
         }, [
           h('span', { key: 'brand', className: 'claw-seat-brand' }, 'Claw'),
-          h('span', { key: 'divider', className: 'claw-seat-divider', 'aria-hidden': 'true' }),
           channel('微信', weixinView),
           channel('QQ', qqView),
         ]),
