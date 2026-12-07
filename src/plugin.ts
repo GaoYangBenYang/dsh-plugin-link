@@ -9,6 +9,7 @@ import { normalizeConfig } from './config.js'
 import { Store } from './store.js'
 import { Security } from './security.js'
 import { Bridge } from './bridge.js'
+import { applyStoredOverrides } from './runtime-config.js'
 import { WeixinAdapter } from './channels/weixin.js'
 import { QqOfficialAdapter } from './channels/qq-official.js'
 import { registerStatusRoutes } from './status-routes.js'
@@ -56,6 +57,9 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
   fs.mkdirSync(stateDir, { recursive: true })
 
   const store = new Store(path.join(stateDir, 'state.json'), log)
+  // 面板保存过的渠道配置覆盖 bundle patch；状态文件里没有的字段仍用 patch。
+  applyStoredOverrides(config, store)
+
   const security = new Security(config, store, log)
   const bridge = new Bridge({ ctx, config, store, security, log })
 
@@ -65,30 +69,61 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
 
   // HMR 会先加载新代再卸载旧代；用 globalThis 登记，确保同一渠道只有一代理在跑，
   // 避免两个实例抢同一个 bot、并用已失效的 Cordis 上下文处理消息。
-  const registry = globalThis as typeof globalThis & { __dshClawAdapters?: ChannelAdapter[] }
-  const previous = registry.__dshClawAdapters
-  if (previous !== undefined) {
-    for (const adapter of previous) void adapter.stop()
+  const registry = globalThis as typeof globalThis & {
+    __dshClawDispose?: () => Promise<void>
+    __dshClawAdapters?: ChannelAdapter[]
   }
-  registry.__dshClawAdapters = adapters
+  if (registry.__dshClawAdapters !== undefined) {
+    for (const adapter of registry.__dshClawAdapters) void adapter.stop()
+    delete registry.__dshClawAdapters
+  }
+  if (registry.__dshClawDispose !== undefined) void registry.__dshClawDispose()
 
   const dispose = (): Promise<void> => {
-    if (registry.__dshClawAdapters === adapters) delete registry.__dshClawAdapters
+    if (registry.__dshClawDispose === dispose) delete registry.__dshClawDispose
     return bridge.stop()
   }
+  registry.__dshClawDispose = dispose
+
+  const qrPath = path.join(stateDir, 'wechat-qr.svg')
+
+  const hooks = {
+    resetWeixin: async (): Promise<{ ok: boolean; error?: string }> => {
+      store.setBot('weixin', { token: '' })
+      config.weixin.token = ''
+      config.weixin.enabled = true
+      await bridge.setAdapter(new WeixinAdapter({ config, store, log, stateDir }))
+      log('微信登录已重置，等待扫码')
+      return { ok: true }
+    },
+    saveQq: async ({ appId, clientSecret }: { appId: string; clientSecret: string }): Promise<{ ok: boolean; error?: string }> => {
+      const secret = clientSecret !== '' ? clientSecret : (store.bot('qq')?.clientSecret ?? config.qq.clientSecret)
+      if (secret === '') return { ok: false, error: 'clientSecret-required' }
+      store.setBot('qq', { appId, clientSecret: secret, enabled: true })
+      config.qq.appId = appId
+      config.qq.clientSecret = secret
+      config.qq.enabled = true
+      config.qq.token = ''
+      await bridge.setAdapter(new QqOfficialAdapter({ config: config.qq, log }))
+      log('QQ 配置已保存并重新连接')
+      return { ok: true }
+    },
+  }
+
+  const statusInput = (): Parameters<typeof registerStatusRoutes>[1] => ({
+    version: readVersion(),
+    config,
+    store,
+    security,
+    listAdapters: () => bridge.listAdapters(),
+    startedAt: Date.now(),
+    qrPath,
+  })
 
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => {
       bridge.start(adapters)
-      const wired = registerStatusRoutes(ctx, {
-        version: readVersion(),
-        config,
-        store,
-        security,
-        adapters,
-        startedAt: Date.now(),
-        qrPath: path.join(stateDir, 'wechat-qr.svg'),
-      })
+      const wired = registerStatusRoutes(ctx, statusInput(), hooks)
       log(`状态目录：${stateDir}${wired ? '' : '（等待 webServer，稍后注册状态路由）'}`)
       return dispose
     })
@@ -96,15 +131,7 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
   }
 
   bridge.start(adapters)
-  registerStatusRoutes(ctx, {
-    version: readVersion(),
-    config,
-    store,
-    security,
-    adapters,
-    startedAt: Date.now(),
-    qrPath: path.join(stateDir, 'wechat-qr.svg'),
-  })
+  registerStatusRoutes(ctx, statusInput(), hooks)
   log(`状态目录：${stateDir}`)
   return () => {
     void dispose()

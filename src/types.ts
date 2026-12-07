@@ -250,6 +250,11 @@ export interface BotRecord {
   ilinkBotId?: string
   ilinkUserId?: string
   appId?: string
+  /** 面板里保存的 QQ AppSecret；只落在本地状态文件，不出现在状态响应里。 */
+  clientSecret?: string
+  /** 面板保存配置后置为 true，重启后继续启用该渠道。 */
+  enabled?: boolean
+  sandbox?: boolean
   confirmedAt?: string
 }
 

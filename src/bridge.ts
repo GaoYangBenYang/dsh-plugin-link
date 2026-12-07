@@ -126,15 +126,36 @@ export class Bridge {
     this.disposers.push(this.ctx.on('approval/request', (request: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>) => this.onApproval(request, next)))
     this.disposers.push(this.ctx.on('user-questions/request', (request: AskUserQuestionRequestLike, next: () => Promise<AskUserQuestionAnswer>) => this.onQuestion(request, next)))
 
-    for (const adapter of adapters) {
-      this.adapters.set(adapter.channel, adapter)
-      adapter.onMessage(message => {
-        void this.handle(message).catch(error => this.log(`处理 ${adapter.channel} 消息失败：${(error as Error).message}`))
-      })
-      void adapter.start().catch(error => this.log(`${adapter.channel} 适配器启动失败：${(error as Error).message}`))
-    }
+    for (const adapter of adapters) this.attachAdapter(adapter)
     const enabled = [...this.adapters.keys()]
     this.log(`已启动，渠道：${enabled.length === 0 ? '无' : enabled.join(', ')}`)
+  }
+
+  /** 注册并启动一个适配器；消息统一进入 Bridge 的权限与排队流程。 */
+  private attachAdapter(adapter: ChannelAdapter): void {
+    this.adapters.set(adapter.channel, adapter)
+    adapter.onMessage(message => {
+      void this.handle(message).catch(error => this.log(`处理 ${adapter.channel} 消息失败：${(error as Error).message}`))
+    })
+    void adapter.start().catch(error => this.log(`${adapter.channel} 适配器启动失败：${(error as Error).message}`))
+  }
+
+  /** 面板保存配置或重置登录后，用新实例热替换某个渠道。 */
+  async setAdapter(adapter: ChannelAdapter): Promise<void> {
+    const previous = this.adapters.get(adapter.channel)
+    if (previous !== undefined && previous !== adapter) {
+      this.adapters.delete(adapter.channel)
+      try {
+        await previous.stop()
+      } catch (error) {
+        this.log(`${adapter.channel} 旧适配器停止失败：${(error as Error).message}`)
+      }
+    }
+    this.attachAdapter(adapter)
+  }
+
+  listAdapters(): ChannelAdapter[] {
+    return [...this.adapters.values()]
   }
 
   async stop(): Promise<void> {

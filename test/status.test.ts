@@ -40,7 +40,7 @@ test('状态报告只包含非敏感字段', () => {
     config,
     store,
     security,
-    adapters: [fakeAdapter('weixin', true)],
+    listAdapters: () => [fakeAdapter('weixin', true)],
     startedAt: Date.now() - 60_000,
     qrPath: path.join(os.tmpdir(), 'missing-qr.svg'),
   })
@@ -76,7 +76,7 @@ test('未登录时报告 hasToken=false 且二维码可用', () => {
       config,
       store,
       security,
-      adapters: [],
+      listAdapters: () => [],
       startedAt: Date.now(),
       qrPath,
     })

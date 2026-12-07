@@ -21,20 +21,24 @@
 
 ## 状态面板
 
-安装并重载后，侧边栏底部（Settings 旁）会出现 **Claw** 入口：微信与 QQ 各占一行，分别显示状态点与「已连接 / 待扫码 / 待配置 / 未启用」。点开面板后每 5 秒读取一次状态，显示：
+安装并重载后，侧边栏底部（Settings 旁）会出现 **Claw** 入口：单行两个指示灯，分别代表微信与 QQ，不显示文字；悬停/读屏可看到两个渠道的当前状态。
 
-- 微信：连接状态、账号、最后消息时间；尚未扫码时直接显示可扫的二维码（过期自动刷新）。
-- QQ：是否启用、是否配置 AppID/AppSecret、连接状态与沙箱/正式环境。
-- 权限：管理员数量、私聊/群聊模式、配对码开关、已建会话数、运行时长。
+点开后按渠道分页：
 
-面板数据来自 Host 的只读回环路由，不包含 token、AppSecret 或消息正文：
+- **微信**页：连接状态、二维码预览（含已登录时的过期提示）、账号与最后消息；「重置二维码」会清除登录态并重新生成新码，需要重新扫码。
+- **QQ**页：连接状态、AppID 与 AppSecret 输入框、「保存并连接」；保存后写入本地状态并热重启 QQ 适配器。
+- 底部：管理员数、私聊/群聊模式、会话数与运行时长，以及版本与刷新。
 
-| 路由 | 内容 |
-|---|---|
-| `GET /api/dsh-plugin-claw/status` | 上述状态 JSON |
-| `GET /api/dsh-plugin-claw/wechat-qr.svg` | 当前微信登录二维码 |
+面板数据来自 Host 的回环路由，不包含 token、AppSecret 或消息正文：
 
-两个路由都只接受回环地址（socket 远端与 Host 头）的 GET 请求，响应带 `cache-control: no-store` 与 `nosniff`。面板本身注册在 `sidebar.footer.action` 槽位，使用 DSH 主题令牌，不替换任何内置 UI。
+| 路由 | 方法 | 内容 |
+|---|---|---|
+| `/api/dsh-plugin-claw/status` | GET | 渠道状态 JSON |
+| `/api/dsh-plugin-claw/wechat-qr.svg` | GET | 当前微信登录二维码 |
+| `/api/dsh-plugin-claw/weixin/reset` | POST | 清除微信登录态并重新扫码 |
+| `/api/dsh-plugin-claw/qq/config` | POST | 保存 QQ AppID/AppSecret 并重连 |
+
+读接口只接受回环 GET；写接口只接受回环 JSON POST，并校验 `Origin` 与 `Host` 同源，响应均带 `no-store` 与 `nosniff`。面板注册在 `sidebar.footer.action` 槽位，不替换任何内置 UI。QQ 配置保存在 `<DSH_HOME>/dsh-plugin-claw/state.json`，启动时覆盖 bundle patch 的默认值，因此不需要改 profile。
 
 面板配色参考 `deepseek-usage`：浅色 `#F5F6F8 / #FFFFFF / #1F2329 / #4D6BFE`，深色自动切换；按钮无原生边框，悬停有柔和底色，键盘聚焦时显示品牌色焦点环而不是浏览器黑框。
 
@@ -85,10 +89,10 @@
 
 ## 验证状态
 
-- 已通过：TypeScript strict 构建（Host + 浏览器半端）与 25 项单元测试（分片、权限与配对、引导管理员、假渠道回合、去重、审批转发、状态持久化、二维码生成、状态报告脱敏）。
+- 已通过：TypeScript strict 构建（Host + 浏览器半端）与 28 项单元测试（分片、权限与配对、引导管理员、假渠道回合、去重、审批转发、状态持久化、二维码生成、状态报告脱敏、运行时配置覆盖）。
 - 已通过：安装进 `desktop` profile 后插件行 `fiberPhase=active`；iLink `get_bot_qrcode` 真实返回并生成 SVG；未扫码时二维码过期后自动重新生成。
-- 已通过：`GET /api/dsh-plugin-claw/status` 返回 200 且不含敏感字段；`/api/dsh-plugin-claw/wechat-qr.svg` 返回 SVG；客户端在 `sidebar.footer.action` 槽位注册为 `dsh-plugin-claw`（active）。
-- 未验证：面板的实际点开交互与视觉效果（需要页面端人工确认）；扫码后的真实微信收发往返；QQ 官方 Bot 的真实 Token 换取、WebSocket 握手与收发。
+- 已通过：`GET /status` 返回 200；`GET /wechat-qr.svg` 返回 SVG；`GET /weixin/reset` 返回 405、无 appId 的 `POST /qq/config` 返回 400、错误 Content-Type 返回 415；客户端在 `sidebar.footer.action` 槽位注册为 `dsh-plugin-claw`（active）。
+- 未验证：面板重置二维码/保存 QQ 配置后的真实链路（会改动登录态与凭据，留给用户操作）；扫码后的真实微信收发往返；QQ 官方 Bot 的真实 Token 换取、WebSocket 握手与收发。
 
 ## 已知限制
 

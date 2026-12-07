@@ -1,9 +1,9 @@
 /**
  * Claw 状态面板（浏览器半端）。
  *
- * 侧边栏底部入口按渠道分别显示状态；弹层用「概览卡片 + 详情 + 权限胶囊」布局。
- * 配色参考 deepseek-usage 的浅/深色令牌，按钮自绘焦点环，避免原生黑框。
- * 注意：全部代码包在 IIFE 内，避免与其它插件的 combo 脚本顶层声明冲突。
+ * 侧边栏底部只保留两个渠道指示灯（微信、QQ），文字省去；
+ * 弹层按渠道分页：微信页提供二维码预览与重置，QQ 页提供 AppID/AppSecret 配置。
+ * 全部代码包在 IIFE 内，避免与其它插件的 combo 脚本顶层声明冲突。
  */
 
 declare const window: any
@@ -14,16 +14,18 @@ declare const fetch: any
 const PLUGIN_ID = 'dsh-plugin-claw'
 const STATUS_URL = '/api/dsh-plugin-claw/status'
 const QR_URL = '/api/dsh-plugin-claw/wechat-qr.svg'
+const WEIXIN_RESET_URL = '/api/dsh-plugin-claw/weixin/reset'
+const QQ_CONFIG_URL = '/api/dsh-plugin-claw/qq/config'
 const STYLE_ID = 'dsh-plugin-claw-styles'
 
 const CSS = `
 .claw {
-  --claw-bg: #F5F6F8;
   --claw-surface: #FFFFFF;
   --claw-fg: #1F2329;
   --claw-muted: #5B6472;
   --claw-border: #E4E6EB;
   --claw-accent: #4D6BFE;
+  --claw-accent-strong: #3A4FD4;
   --claw-accent-soft: color-mix(in srgb, var(--claw-accent) 11%, transparent);
   --claw-success: #15803D;
   --claw-warn: #B45309;
@@ -38,12 +40,12 @@ const CSS = `
 }
 @media (prefers-color-scheme: dark) {
   .claw {
-    --claw-bg: #1D1E24;
     --claw-surface: #272830;
     --claw-fg: #E8EAF0;
     --claw-muted: #9BA3B0;
     --claw-border: #373A43;
     --claw-accent: #6E86FF;
+    --claw-accent-strong: #7E94FF;
     --claw-success: #3DD68C;
     --claw-warn: #FBBF24;
     --claw-danger: #F87171;
@@ -52,15 +54,16 @@ const CSS = `
 }
 .claw-seat {
   appearance: none;
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   width: 100%;
-  padding: 7px 8px;
+  min-height: 38px;
+  padding: 8px 0;
   border: 0;
   border-radius: 10px;
   background: transparent;
-  color: var(--claw-fg);
-  font-family: var(--claw-font);
-  text-align: left;
   cursor: pointer;
   transition: background-color .15s ease;
 }
@@ -68,41 +71,9 @@ const CSS = `
 .claw-seat:active { background: var(--claw-soft); }
 .claw-seat:focus { outline: none; }
 .claw-seat:focus-visible { outline: 2px solid var(--claw-accent); outline-offset: 1px; }
-.claw-seat--rail {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 0;
-}
-.claw-seat-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: .01em;
-  line-height: 16px;
-}
-.claw-seat-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 3px;
-  font-size: 11px;
-  line-height: 15px;
-}
-.claw-seat-name { flex: 1 1 auto; color: var(--claw-muted); }
-.claw-seat-state { flex: 0 0 auto; color: var(--claw-muted); }
-.claw-seat-state--ok { color: var(--claw-success); }
-.claw-seat-state--warn { color: var(--claw-warn); }
-.claw-seat--rail .claw-seat-head,
-.claw-seat--rail .claw-seat-name,
-.claw-seat--rail .claw-seat-state { display: none; }
-.claw-seat--rail .claw-seat-row { margin: 0; }
 .claw-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex: 0 0 auto;
   background: var(--claw-muted);
@@ -122,7 +93,7 @@ const CSS = `
   backdrop-filter: blur(2px);
 }
 .claw-card {
-  width: 460px;
+  width: 430px;
   max-width: calc(100vw - 32px);
   max-height: 84vh;
   display: flex;
@@ -147,8 +118,7 @@ const CSS = `
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 18px 14px;
-  border-bottom: 1px solid var(--claw-border);
+  padding: 16px 18px 12px;
 }
 .claw-title { font-size: 15px; font-weight: 650; line-height: 20px; }
 .claw-sub { margin-top: 2px; color: var(--claw-muted); font-size: 11px; line-height: 16px; }
@@ -172,58 +142,63 @@ const CSS = `
 .claw-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 18px 16px;
+  gap: 12px;
+  padding: 0 18px 16px;
   overflow: auto;
 }
-.claw-tiles {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-.claw-tile {
+.claw-tabs {
   display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 11px 12px;
-  border: 1px solid var(--claw-border);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--claw-fg) 2%, transparent);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--claw-soft);
 }
-.claw-tile-top { display: flex; align-items: center; gap: 8px; }
-.claw-avatar {
-  width: 24px;
-  height: 24px;
-  flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  background: var(--claw-accent-soft);
-  color: var(--claw-accent);
-  font-size: 11px;
-  font-weight: 700;
-}
-.claw-tile-name { font-size: 13px; font-weight: 600; }
-.claw-tile-status {
+.claw-tab {
+  appearance: none;
+  flex: 1 1 0;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  font-size: 12px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: var(--claw-muted);
+  font-family: var(--claw-font);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
-.claw-tile-status--ok { color: var(--claw-success); }
-.claw-tile-status--warn { color: var(--claw-warn); }
-.claw-tile-status--error { color: var(--claw-danger); }
-.claw-tile-sub { color: var(--claw-muted); font-size: 11px; line-height: 15px; }
-.claw-detail {
+.claw-tab:hover { color: var(--claw-fg); }
+.claw-tab--active {
+  background: var(--claw-surface);
+  color: var(--claw-fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+}
+.claw-tab:focus { outline: none; }
+.claw-tab:focus-visible { outline: 2px solid var(--claw-accent); outline-offset: -1px; }
+.claw-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.claw-status-label { font-weight: 600; }
+.claw-status--ok { color: var(--claw-success); }
+.claw-status--warn { color: var(--claw-warn); }
+.claw-status--error { color: var(--claw-danger); }
+.claw-status-detail { color: var(--claw-muted); font-size: 12px; }
+.claw-card-box {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 11px 14px;
+  gap: 8px;
+  padding: 12px;
   border: 1px solid var(--claw-border);
   border-radius: 12px;
 }
-.claw-detail-head {
+.claw-box-title {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -232,6 +207,19 @@ const CSS = `
   font-weight: 600;
   letter-spacing: .02em;
 }
+.claw-qr-box {
+  align-items: center;
+  gap: 8px;
+}
+.claw-qr {
+  width: 188px;
+  height: 188px;
+  padding: 8px;
+  background: #FFFFFF;
+  border: 1px solid var(--claw-border);
+  border-radius: 10px;
+}
+.claw-qr-hint { color: var(--claw-muted); font-size: 11px; line-height: 16px; text-align: center; }
 .claw-row {
   display: flex;
   align-items: baseline;
@@ -243,8 +231,56 @@ const CSS = `
 .claw-label { color: var(--claw-muted); flex: 0 0 auto; }
 .claw-value { text-align: right; word-break: break-word; }
 .claw-value--mono { font-family: var(--claw-mono); font-size: 11.5px; }
+.claw-form { display: flex; flex-direction: column; gap: 10px; }
+.claw-field { display: flex; flex-direction: column; gap: 5px; }
+.claw-field-label { color: var(--claw-muted); font-size: 11px; font-weight: 600; }
+.claw-input {
+  appearance: none;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--claw-border);
+  border-radius: 8px;
+  background: var(--claw-surface);
+  color: var(--claw-fg);
+  font-family: var(--claw-font);
+  font-size: 12.5px;
+}
+.claw-input::placeholder { color: var(--claw-muted); }
+.claw-input:focus {
+  outline: none;
+  border-color: var(--claw-accent);
+  box-shadow: 0 0 0 3px var(--claw-accent-soft);
+}
+.claw-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.claw-btn {
+  appearance: none;
+  height: 30px;
+  padding: 0 13px;
+  border: 1px solid var(--claw-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--claw-fg);
+  font-family: var(--claw-font);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.claw-btn:hover { background: var(--claw-hover); }
+.claw-btn:disabled { opacity: .55; cursor: default; }
+.claw-btn:focus { outline: none; }
+.claw-btn:focus-visible { outline: 2px solid var(--claw-accent); outline-offset: 1px; }
+.claw-btn--primary {
+  background: var(--claw-accent);
+  border-color: var(--claw-accent);
+  color: #FFFFFF;
+}
+.claw-btn--primary:hover { background: var(--claw-accent-strong); border-color: var(--claw-accent-strong); }
+.claw-btn--warn {
+  color: var(--claw-warn);
+  border-color: color-mix(in srgb, var(--claw-warn) 40%, var(--claw-border));
+}
 .claw-note {
-  padding: 7px 10px;
+  padding: 8px 10px;
   border-radius: 8px;
   font-size: 11.5px;
   line-height: 17px;
@@ -253,38 +289,7 @@ const CSS = `
 }
 .claw-note--warn { color: var(--claw-warn); background: color-mix(in srgb, var(--claw-warn) 10%, transparent); }
 .claw-note--error { color: var(--claw-danger); background: color-mix(in srgb, var(--claw-danger) 10%, transparent); }
-.claw-qr-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--claw-border);
-  border-radius: 12px;
-}
-.claw-qr {
-  width: 188px;
-  height: 188px;
-  padding: 8px;
-  background: #FFFFFF;
-  border: 1px solid var(--claw-border);
-  border-radius: 10px;
-}
-.claw-qr-hint { color: var(--claw-muted); font-size: 11px; line-height: 16px; text-align: center; }
-.claw-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.claw-chip {
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--claw-muted);
-  background: var(--claw-soft);
-  white-space: nowrap;
-}
+.claw-note--ok { color: var(--claw-success); background: color-mix(in srgb, var(--claw-success) 10%, transparent); }
 .claw-foot {
   display: flex;
   align-items: center;
@@ -294,22 +299,6 @@ const CSS = `
   border-top: 1px solid var(--claw-border);
 }
 .claw-version { color: var(--claw-muted); font-size: 11px; }
-.claw-btn {
-  appearance: none;
-  height: 28px;
-  padding: 0 13px;
-  border: 1px solid var(--claw-border);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--claw-fg);
-  font-family: var(--claw-font);
-  font-size: 12px;
-  cursor: pointer;
-  transition: background-color .15s ease;
-}
-.claw-btn:hover { background: var(--claw-hover); }
-.claw-btn:focus { outline: none; }
-.claw-btn:focus-visible { outline: 2px solid var(--claw-accent); outline-offset: 1px; }
 `
 
 function ensureStyles(): any {
@@ -346,7 +335,6 @@ window.__ModuleLoader__.load({
       return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`
     }
 
-    /** 渠道展示模型：tone 控制颜色，label 是短状态，detail 是一句说明。 */
     function channelView(kind: 'weixin' | 'qq', value: any): { tone: string; label: string; detail: string } {
       if (value === undefined || value === null) return { tone: 'idle', label: '加载中', detail: '正在读取状态' }
       if (value.connected === true) return { tone: 'ok', label: '已连接', detail: value.detail ?? '运行中' }
@@ -373,8 +361,37 @@ window.__ModuleLoader__.load({
       ])
     }
 
-    function chip(label: string) {
-      return h('span', { key: label, className: 'claw-chip' }, label)
+    function statusLine(view: any) {
+      const toneClass = view.tone === 'ok'
+        ? 'claw-status claw-status--ok'
+        : view.tone === 'warn'
+          ? 'claw-status claw-status--warn'
+          : view.tone === 'error'
+            ? 'claw-status claw-status--error'
+            : 'claw-status'
+      return h('div', { className: 'claw-status' }, [
+        dot(view.tone),
+        h('span', { key: 'l', className: 'claw-status-label' }, view.label),
+        h('span', { key: 'd', className: 'claw-status-detail' }, view.detail),
+      ])
+    }
+
+    async function postJson(url: string, body: any): Promise<any> {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body ?? {}),
+      })
+      let payload: any = {}
+      try {
+        payload = await response.json()
+      } catch {
+        payload = {}
+      }
+      if (!response.ok || payload?.ok === false) {
+        throw new Error(payload?.error ?? `HTTP ${response.status}`)
+      }
+      return payload
     }
 
     function useStatus(intervalMs: number) {
@@ -410,49 +427,16 @@ window.__ModuleLoader__.load({
       return { status, error, reload: function () { setReload(function (value: number) { return value + 1 }) } }
     }
 
-    function Panel(props: { onClose: () => void }) {
-      const state = useStatus(5000)
-      const status = state.status
-      const weixin = status?.weixin
-      const qq = status?.qq
-      const security = status?.security
-      const weixinView = channelView('weixin', weixin)
-      const qqView = channelView('qq', qq)
+    function WeixinTab(props: { status: any; view: any; reload: () => void }) {
+      const { status, view, reload } = props
+      const [busy, setBusy] = useState(false)
+      const [message, setMessage] = useState(null)
       const qrKey = status?.qr?.updatedAt ?? 0
+      const children: any[] = [statusLine(view)]
 
-      const body: any[] = []
-
-      body.push(h('div', { key: 'tiles', className: 'claw-tiles' }, [
-        h('div', { key: 'weixin', className: 'claw-tile' }, [
-          h('div', { key: 'top', className: 'claw-tile-top' }, [
-            h('span', { key: 'avatar', className: 'claw-avatar' }, '微'),
-            h('span', { key: 'name', className: 'claw-tile-name' }, '微信'),
-          ]),
-          h('div', { key: 'state', className: `claw-tile-status claw-tile-status--${weixinView.tone}` }, [
-            dot(weixinView.tone),
-            h('span', { key: 'label' }, weixinView.label),
-          ]),
-          h('div', { key: 'sub', className: 'claw-tile-sub' }, weixinView.detail),
-        ]),
-        h('div', { key: 'qq', className: 'claw-tile' }, [
-          h('div', { key: 'top', className: 'claw-tile-top' }, [
-            h('span', { key: 'avatar', className: 'claw-avatar' }, 'Q'),
-            h('span', { key: 'name', className: 'claw-tile-name' }, 'QQ'),
-          ]),
-          h('div', { key: 'state', className: `claw-tile-status claw-tile-status--${qqView.tone}` }, [
-            dot(qqView.tone),
-            h('span', { key: 'label' }, qqView.label),
-          ]),
-          h('div', { key: 'sub', className: 'claw-tile-sub' }, qqView.detail),
-        ]),
-      ]))
-
-      if (state.error !== '') {
-        body.push(h('div', { key: 'err', className: 'claw-note claw-note--error' }, `状态读取失败：${state.error}`))
-      }
-
-      if (weixin !== undefined && weixin.enabled === true && weixin.hasToken === false && status?.qr?.available === true) {
-        body.push(h('div', { key: 'qr', className: 'claw-qr-card' }, [
+      if (status?.qr?.available === true) {
+        children.push(h('div', { key: 'qr', className: 'claw-card-box claw-qr-box' }, [
+          h('div', { key: 't', className: 'claw-box-title' }, '二维码预览'),
           h('img', {
             key: 'img',
             className: 'claw-qr',
@@ -461,50 +445,164 @@ window.__ModuleLoader__.load({
             width: 188,
             height: 188,
           }),
-          h('div', { key: 'hint', className: 'claw-qr-hint' }, '用手机微信扫码；二维码过期会自动刷新。'),
+          h('div', { key: 'hint', className: 'claw-qr-hint' }, status?.weixin?.hasToken === true
+            ? '当前已登录；这里是本地缓存的二维码，可能已过期。重置后会生成新码。'
+            : '用手机微信扫码；二维码过期会自动刷新。'),
         ]))
       }
 
-      if (weixin !== undefined && weixin.hasToken === true) {
-        body.push(h('div', { key: 'weixin', className: 'claw-detail' }, [
-          h('div', { key: 'head', className: 'claw-detail-head' }, [dot(weixinView.tone), h('span', { key: 't' }, '微信详情')]),
-          row('账号', weixin.account !== undefined && weixin.account !== '' ? weixin.account : '未绑定', true),
-          row('最后消息', formatAge(weixin.lastEventAt ?? null)),
-        ]))
-      }
+      children.push(h('div', { key: 'rows', className: 'claw-card-box' }, [
+        h('div', { key: 't', className: 'claw-box-title' }, '账号状态'),
+        row('账号', status?.weixin?.account ? status.weixin.account : '未绑定', true),
+        row('最后消息', formatAge(status?.weixin?.lastEventAt ?? null)),
+      ]))
 
-      if (qq !== undefined && qq.enabled === true) {
-        const children: any[] = [
-          h('div', { key: 'head', className: 'claw-detail-head' }, [dot(qqView.tone), h('span', { key: 't' }, 'QQ 详情')]),
-          row('AppID', qq.appId ? qq.appId : '未配置', true),
-          row('环境', qq.sandbox === true ? '沙箱' : '正式'),
-        ]
-        if (qq.configured === false) {
-          children.push(h('div', { key: 'miss', className: 'claw-note claw-note--warn' }, '缺少 AppID 或 AppSecret，请在插件配置中补齐。'))
-        }
-        body.push(h('div', { key: 'qq-detail', className: 'claw-detail' }, children))
-      }
-
-      if (security !== undefined) {
-        body.push(h('div', { key: 'meta', className: 'claw-meta' }, [
-          chip(`管理员 ${security.owners}`),
-          chip(`私聊 ${security.privateMode}`),
-          chip(`群聊 ${security.groupMode}`),
-          chip(security.pairing ? '配对码开启' : '配对码关闭'),
-          chip(`${status?.peers ?? 0} 个会话`),
-          chip(`运行 ${formatUptime(status?.uptimeMs ?? 0)}`),
-        ]))
-      }
-
-      const foot = h('div', { key: 'foot', className: 'claw-foot' }, [
-        h('span', { key: 'v', className: 'claw-version' }, status === null ? '' : `Claw v${status.version}`),
+      children.push(h('div', { key: 'actions', className: 'claw-actions' }, [
         h('button', {
-          key: 'refresh',
+          key: 'reset',
           type: 'button',
-          className: 'claw-btn',
-          onClick: state.reload,
-        }, '刷新'),
-      ])
+          className: 'claw-btn claw-btn--warn',
+          disabled: busy,
+          onClick: async function () {
+            if (window.confirm('重置会清除当前微信登录态，需要重新扫码，确定继续？') !== true) return
+            setBusy(true)
+            setMessage(null)
+            try {
+              await postJson(WEIXIN_RESET_URL, {})
+              setMessage({ tone: 'ok', text: '已重置，正在生成新二维码。' })
+              reload()
+            } catch (error: any) {
+              setMessage({ tone: 'error', text: `重置失败：${error?.message ?? error}` })
+            } finally {
+              setBusy(false)
+            }
+          },
+        }, '重置二维码'),
+      ]))
+
+      if (message !== null) {
+        children.push(h('div', { key: 'msg', className: `claw-note claw-note--${message.tone}` }, message.text))
+      }
+
+      if (status?.weixin?.enabled === false) {
+        children.push(h('div', { key: 'off', className: 'claw-note' }, '微信通道未启用，重置后会重新启用。'))
+      }
+
+      return h('div', { className: 'claw-form' }, children)
+    }
+
+    function QqTab(props: { status: any; view: any; reload: () => void }) {
+      const { status, view, reload } = props
+      const [appId, setAppId] = useState('')
+      const [clientSecret, setClientSecret] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [message, setMessage] = useState(null)
+
+      useEffect(function () {
+        if (typeof status?.qq?.appId === 'string' && status.qq.appId !== '') setAppId(status.qq.appId)
+      }, [status?.qq?.appId])
+
+      const children: any[] = [statusLine(view)]
+
+      children.push(h('div', { key: 'form', className: 'claw-form' }, [
+        h('div', { key: 'appid', className: 'claw-field' }, [
+          h('label', { key: 'l', className: 'claw-field-label' }, 'AppID'),
+          h('input', {
+            key: 'i',
+            className: 'claw-input',
+            value: appId,
+            placeholder: '开放平台机器人 AppID',
+            spellCheck: false,
+            autoComplete: 'off',
+            onChange: function (event: any) { setAppId(event.target.value) },
+          }),
+        ]),
+        h('div', { key: 'secret', className: 'claw-field' }, [
+          h('label', { key: 'l', className: 'claw-field-label' }, 'AppSecret'),
+          h('input', {
+            key: 'i',
+            className: 'claw-input',
+            type: 'password',
+            value: clientSecret,
+            placeholder: status?.qq?.configured === true ? '已保存，留空表示不修改' : '开放平台机器人 AppSecret',
+            autoComplete: 'off',
+            onChange: function (event: any) { setClientSecret(event.target.value) },
+          }),
+        ]),
+      ]))
+
+      if (status?.qq?.configured === true) {
+        children.push(h('div', { key: 'rows', className: 'claw-card-box' }, [
+          h('div', { key: 't', className: 'claw-box-title' }, '当前配置'),
+          row('AppID', status.qq.appId, true),
+          row('环境', status.qq.sandbox === true ? '沙箱' : '正式'),
+        ]))
+      }
+
+      children.push(h('div', { key: 'actions', className: 'claw-actions' }, [
+        h('button', {
+          key: 'save',
+          type: 'button',
+          className: 'claw-btn claw-btn--primary',
+          disabled: busy || appId.trim() === '',
+          onClick: async function () {
+            setBusy(true)
+            setMessage(null)
+            try {
+              await postJson(QQ_CONFIG_URL, { appId: appId.trim(), clientSecret: clientSecret.trim() })
+              setMessage({ tone: 'ok', text: '已保存，正在建立连接。' })
+              setClientSecret('')
+              reload()
+            } catch (error: any) {
+              setMessage({ tone: 'error', text: `保存失败：${error?.message ?? error}` })
+            } finally {
+              setBusy(false)
+            }
+          },
+        }, '保存并连接'),
+      ]))
+
+      if (message !== null) {
+        children.push(h('div', { key: 'msg', className: `claw-note claw-note--${message.tone}` }, message.text))
+      }
+
+      children.push(h('div', { key: 'hint', className: 'claw-note' }, 'AppID/AppSecret 在 q.qq.com 的「开发设置」里获取；保存后会热重启 QQ 适配器。'))
+
+      return h('div', { className: 'claw-form' }, children)
+    }
+
+    function Panel(props: { onClose: () => void }) {
+      const state = useStatus(5000)
+      const status = state.status
+      const [tab, setTab] = useState('weixin')
+      const weixinView = channelView('weixin', status?.weixin)
+      const qqView = channelView('qq', status?.qq)
+      const security = status?.security
+
+      const tabButton = function (key: string, label: string, view: any) {
+        return h('button', {
+          key,
+          type: 'button',
+          className: tab === key ? 'claw-tab claw-tab--active' : 'claw-tab',
+          onClick: function () { setTab(key) },
+        }, [dot(view.tone), h('span', { key: 'l' }, label)])
+      }
+
+      const content = tab === 'qq'
+        ? h(QqTab, { key: 'qq', status, view: qqView, reload: state.reload })
+        : h(WeixinTab, { key: 'weixin', status, view: weixinView, reload: state.reload })
+
+      const meta: any[] = []
+      if (security !== undefined) {
+        meta.push(h('div', { key: 'meta', className: 'claw-note' }, [
+          `管理员 ${security.owners} · 私聊 ${security.privateMode} · 群聊 ${security.groupMode}`,
+          h('br', { key: 'b' }),
+          `${status?.peers ?? 0} 个会话 · 运行 ${formatUptime(status?.uptimeMs ?? 0)}`,
+        ]))
+      }
+      if (state.error !== '') {
+        meta.push(h('div', { key: 'err', className: 'claw-note claw-note--error' }, `状态读取失败：${state.error}`))
+      }
 
       return h('div', {
         className: 'claw claw-overlay',
@@ -515,7 +613,7 @@ window.__ModuleLoader__.load({
           className: 'claw-card',
           role: 'dialog',
           'aria-modal': 'true',
-          'aria-label': 'Claw 渠道桥状态',
+          'aria-label': 'Claw 渠道桥',
         }, [
           h('div', { key: 'head', className: 'claw-head' }, [
             h('div', { key: 'main' }, [
@@ -530,18 +628,32 @@ window.__ModuleLoader__.load({
               onClick: props.onClose,
             }, '×'),
           ]),
-          h('div', { key: 'body', className: 'claw-body' }, body),
-          foot,
+          h('div', { key: 'body', className: 'claw-body' }, [
+            h('div', { key: 'tabs', className: 'claw-tabs' }, [
+              tabButton('weixin', '微信', weixinView),
+              tabButton('qq', 'QQ', qqView),
+            ]),
+            content,
+            ...meta,
+          ]),
+          h('div', { key: 'foot', className: 'claw-foot' }, [
+            h('span', { key: 'v', className: 'claw-version' }, status === null ? '' : `Claw v${status.version}`),
+            h('button', {
+              key: 'refresh',
+              type: 'button',
+              className: 'claw-btn',
+              onClick: state.reload,
+            }, '刷新'),
+          ]),
         ]),
       ])
     }
 
-    function Seat(props: { wide?: boolean }) {
+    function Seat() {
       const [open, setOpen] = useState(false)
       const { status } = useStatus(15000)
       const weixinView = channelView('weixin', status?.weixin)
       const qqView = channelView('qq', status?.qq)
-      const rail = props?.wide === false
 
       useEffect(function () {
         if (!open) return undefined
@@ -550,37 +662,18 @@ window.__ModuleLoader__.load({
         return function () { window.removeEventListener('keydown', onKey) }
       }, [open])
 
-      function channelRow(name: string, view: any) {
-        const stateClass = view.tone === 'ok'
-          ? 'claw-seat-state claw-seat-state--ok'
-          : view.tone === 'warn' || view.tone === 'error'
-            ? 'claw-seat-state claw-seat-state--warn'
-            : 'claw-seat-state'
-        return h('div', { key: name, className: 'claw-seat-row' }, [
-          dot(view.tone),
-          h('span', { key: 'n', className: 'claw-seat-name' }, name),
-          h('span', { key: 's', className: stateClass }, view.label),
-        ])
-      }
-
-      const railChildren = [dot(weixinView.tone), dot(qqView.tone)]
-      const wideChildren = [
-        h('div', { key: 'head', className: 'claw-seat-head' }, [
-          h('span', { key: 'label' }, 'Claw'),
-        ]),
-        channelRow('微信', weixinView),
-        channelRow('QQ', qqView),
-      ]
-
       return h('div', { className: 'claw', style: { width: '100%' } }, [
         h('button', {
           key: 'btn',
           type: 'button',
-          className: rail ? 'claw-seat claw-seat--rail' : 'claw-seat',
+          className: 'claw-seat',
           title: `Claw：微信${weixinView.label}，QQ${qqView.label}`,
-          'aria-label': `打开 Claw 渠道桥状态：微信${weixinView.label}，QQ${qqView.label}`,
+          'aria-label': `打开 Claw 渠道桥：微信${weixinView.label}，QQ${qqView.label}`,
           onClick: function () { setOpen(true) },
-        }, rail ? railChildren : wideChildren),
+        }, [
+          dot(weixinView.tone),
+          dot(qqView.tone),
+        ]),
         open ? h(Panel, { key: 'panel', onClose: function () { setOpen(false) } }) : null,
       ])
     }

@@ -1,8 +1,8 @@
 /**
- * 状态面板的数据通道：只暴露非敏感状态与微信二维码 SVG。
+ * 状态面板的数据通道：只读状态、微信二维码，以及两个受控写操作。
  *
  * 路由是 exact 且位于 RPC 前缀之外，因此处理器自己做回环校验：
- * 只接受 GET，且 socket 远端地址与 Host 头都必须是回环地址。
+ * 读接口只接受 GET；写接口只接受回环来源的 JSON POST，并校验 Origin。
  */
 
 import fs from 'node:fs'
@@ -14,6 +14,10 @@ import { shortId } from './render.js'
 
 export const STATUS_PATH = '/api/dsh-plugin-claw/status'
 export const QR_PATH = '/api/dsh-plugin-claw/wechat-qr.svg'
+export const WEIXIN_RESET_PATH = '/api/dsh-plugin-claw/weixin/reset'
+export const QQ_CONFIG_PATH = '/api/dsh-plugin-claw/qq/config'
+
+const MAX_BODY_BYTES = 16 * 1024
 
 interface WebServerLike {
   register(route: {
@@ -63,14 +67,22 @@ export interface StatusInput {
   config: ClawConfig
   store: Store
   security: Security
-  adapters: ChannelAdapter[]
+  listAdapters: () => ChannelAdapter[]
   startedAt: number
   qrPath: string
 }
 
+export interface StatusHooks {
+  /** 清空微信登录态并重新进入扫码流程。 */
+  resetWeixin: () => Promise<{ ok: boolean; error?: string }>
+  /** 保存 QQ AppID/AppSecret 并热重启 QQ 适配器。 */
+  saveQq: (input: { appId: string; clientSecret: string }) => Promise<{ ok: boolean; error?: string }>
+}
+
 /** 汇总为面板需要的只读状态；不包含 token / AppSecret / 消息正文。 */
 export function buildStatusReport(input: StatusInput): StatusReport {
-  const { config, store, security, adapters, startedAt, qrPath } = input
+  const { config, store, security, startedAt, qrPath } = input
+  const adapters = input.listAdapters()
   const weixinAdapter = adapters.find(adapter => adapter.channel === 'weixin')
   const qqAdapter = adapters.find(adapter => adapter.channel === 'qq')
   const weixinStatus = weixinAdapter?.status()
@@ -138,13 +150,42 @@ function hostNameOf(header: string | undefined): string {
   return colon === -1 ? header : header.slice(0, colon)
 }
 
-/** 只放行回环来源的 GET；否则返回拒绝原因。 */
-function screen(req: IncomingMessage): string | undefined {
+function loopbackRequest(req: IncomingMessage): boolean {
+  return isLoopbackAddress(req.socket.remoteAddress ?? undefined) && isLoopbackAddress(hostNameOf(req.headers.host))
+}
+
+/** 读接口：回环 GET/HEAD。 */
+function screenRead(req: IncomingMessage): string | undefined {
   if (req.method !== 'GET' && req.method !== 'HEAD') return 'method-not-allowed'
-  const peer = isLoopbackAddress(req.socket.remoteAddress ?? undefined)
-  const host = isLoopbackAddress(hostNameOf(req.headers.host))
-  if (!peer || !host) return 'forbidden'
+  if (!loopbackRequest(req)) return 'forbidden'
   return undefined
+}
+
+/** 写接口：回环 + JSON POST + 同源 Origin。 */
+function screenWrite(req: IncomingMessage): string | undefined {
+  if (req.method !== 'POST') return 'method-not-allowed'
+  if (!loopbackRequest(req)) return 'forbidden'
+  const origin = req.headers.origin
+  if (typeof origin === 'string' && origin !== '') {
+    const host = req.headers.host ?? ''
+    if (origin !== `http://${host}` && origin !== `https://${host}`) return 'forbidden'
+  }
+  const type = req.headers['content-type'] ?? ''
+  if (!String(type).toLowerCase().startsWith('application/json')) return 'unsupported-media-type'
+  return undefined
+}
+
+async function readJson(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<any> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buffer.length
+    if (size > limit) throw new Error('body-too-large')
+    chunks.push(buffer)
+  }
+  if (size === 0) return {}
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
 function sendJson(res: ServerResponse, status: number, value: unknown): void {
@@ -166,11 +207,17 @@ function sendText(res: ServerResponse, status: number, body: string, type = 'tex
   res.end(body)
 }
 
+function refusalStatus(reason: string): number {
+  if (reason === 'forbidden') return 403
+  if (reason === 'unsupported-media-type') return 415
+  return 405
+}
+
 /**
- * 注册状态与二维码路由；返回是否已挂到 webServer。
+ * 注册状态、二维码与两个写操作路由；返回是否已挂到 webServer。
  * webServer 可能晚于插件就绪，因此同时尝试立即注册与 inject 等待。
  */
-export function registerStatusRoutes(ctx: DshContext, input: StatusInput): boolean {
+export function registerStatusRoutes(ctx: DshContext, input: StatusInput, hooks: StatusHooks): boolean {
   const attach = (server: WebServerLike): boolean => {
     if (typeof server?.register !== 'function') return false
     const install = (path: string, handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>): void => {
@@ -180,19 +227,50 @@ export function registerStatusRoutes(ctx: DshContext, input: StatusInput): boole
     }
 
     install(STATUS_PATH, (req, res) => {
-      const refused = screen(req)
-      if (refused !== undefined) return sendJson(res, refused === 'forbidden' ? 403 : 405, { ok: false, error: refused })
+      const refused = screenRead(req)
+      if (refused !== undefined) return sendJson(res, refusalStatus(refused), { ok: false, error: refused })
       sendJson(res, 200, buildStatusReport(input))
     })
 
     install(QR_PATH, (req, res) => {
-      const refused = screen(req)
-      if (refused !== undefined) return sendJson(res, refused === 'forbidden' ? 403 : 405, { ok: false, error: refused })
+      const refused = screenRead(req)
+      if (refused !== undefined) return sendJson(res, refusalStatus(refused), { ok: false, error: refused })
       try {
         const svg = fs.readFileSync(input.qrPath, 'utf8')
         sendText(res, 200, svg, 'image/svg+xml; charset=utf-8')
       } catch {
         sendJson(res, 404, { ok: false, error: 'qr-not-ready' })
+      }
+    })
+
+    install(WEIXIN_RESET_PATH, async (req, res) => {
+      const refused = screenWrite(req)
+      if (refused !== undefined) return sendJson(res, refusalStatus(refused), { ok: false, error: refused })
+      try {
+        const result = await hooks.resetWeixin()
+        sendJson(res, result.ok ? 200 : 500, result)
+      } catch (error) {
+        sendJson(res, 500, { ok: false, error: (error as Error).message })
+      }
+    })
+
+    install(QQ_CONFIG_PATH, async (req, res) => {
+      const refused = screenWrite(req)
+      if (refused !== undefined) return sendJson(res, refusalStatus(refused), { ok: false, error: refused })
+      let body: any
+      try {
+        body = await readJson(req)
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: (error as Error).message })
+      }
+      const appId = typeof body?.appId === 'string' ? body.appId.trim() : ''
+      const clientSecret = typeof body?.clientSecret === 'string' ? body.clientSecret.trim() : ''
+      if (appId === '') return sendJson(res, 400, { ok: false, error: 'appId-required' })
+      try {
+        const result = await hooks.saveQq({ appId, clientSecret })
+        sendJson(res, result.ok ? 200 : 500, result)
+      } catch (error) {
+        sendJson(res, 500, { ok: false, error: (error as Error).message })
       }
     })
     return true
