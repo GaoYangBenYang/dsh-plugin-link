@@ -1,0 +1,136 @@
+/**
+ * 持久化 peer→Session 映射、扫码得到的凭据与学习到的白名单。
+ *
+ * 用独立 JSON 状态文件而不是 DSH storageDomain：后者需要 schemastery/zod 依赖，
+ * 而本插件刻意保持零运行时依赖；状态目录与 profile 配置分离。
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+import type { BotRecord, ChannelName, PeerRecord, SecurityState, StoreState } from './types.js'
+
+const STATE_VERSION = 1
+
+function emptySecurity(): SecurityState {
+  return { owners: {}, privateAllow: {}, groupAllow: {}, pairings: {} }
+}
+
+function emptyState(): StoreState {
+  return { version: STATE_VERSION, peers: {}, bots: {}, security: emptySecurity() }
+}
+
+export class Store {
+  private state: StoreState = emptyState()
+  private readonly seen = new Map<string, number>()
+  private saveTimer: ReturnType<typeof setTimeout> | undefined
+
+  constructor(
+    private readonly file: string,
+    private readonly log: (message: string) => void,
+  ) {
+    this.load()
+  }
+
+  private load(): void {
+    try {
+      const text = fs.readFileSync(this.file, 'utf8')
+      const parsed = JSON.parse(text) as Partial<StoreState> | null
+      if (parsed !== null && typeof parsed === 'object' && typeof parsed.peers === 'object') {
+        this.state = {
+          version: STATE_VERSION,
+          peers: parsed.peers ?? {},
+          bots: parsed.bots ?? {},
+          security: { ...emptySecurity(), ...(parsed.security ?? {}) },
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT') this.log(`状态文件读取失败，使用空状态：${(error as Error).message}`)
+    }
+  }
+
+  peer(key: string): PeerRecord | undefined {
+    return this.state.peers[key]
+  }
+
+  setPeer(key: string, patch: Partial<PeerRecord>): PeerRecord {
+    const record: PeerRecord = { ...(this.state.peers[key] ?? { sessionId: '' }), ...patch }
+    this.state.peers[key] = record
+    this.scheduleSave()
+    return record
+  }
+
+  removePeer(key: string): void {
+    if (this.state.peers[key] === undefined) return
+    delete this.state.peers[key]
+    this.scheduleSave()
+  }
+
+  bot(name: string): BotRecord | undefined {
+    return this.state.bots[name]
+  }
+
+  setBot(name: string, patch: BotRecord): BotRecord {
+    this.state.bots[name] = { ...(this.state.bots[name] ?? {}), ...patch }
+    this.flush()
+    return this.state.bots[name]
+  }
+
+  security(): SecurityState {
+    return this.state.security
+  }
+
+  updateSecurity(mutator: (security: SecurityState) => void): SecurityState {
+    mutator(this.state.security)
+    this.flush()
+    return this.state.security
+  }
+
+  /** 平台消息去重：窗口内重复返回 false。只存在内存，重启后接受重复。 */
+  markSeen(id: string): boolean {
+    const now = Date.now()
+    if (this.seen.size > 5000) {
+      for (const [key, time] of this.seen) {
+        if (now - time > 10 * 60_000) this.seen.delete(key)
+      }
+    }
+    const previous = this.seen.get(id)
+    if (previous !== undefined && now - previous < 10 * 60_000) return false
+    this.seen.set(id, now)
+    return true
+  }
+
+  scheduleSave(): void {
+    if (this.saveTimer !== undefined) return
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = undefined
+      try {
+        this.flush()
+      } catch (error) {
+        this.log(`状态文件写入失败：${(error as Error).message}`)
+      }
+    }, 300)
+  }
+
+  flush(): void {
+    if (this.saveTimer !== undefined) {
+      clearTimeout(this.saveTimer)
+      this.saveTimer = undefined
+    }
+    const dir = path.dirname(this.file)
+    fs.mkdirSync(dir, { recursive: true })
+    const temporary = path.join(dir, `.${path.basename(this.file)}.${process.pid}.tmp`)
+    fs.writeFileSync(temporary, JSON.stringify(this.state, null, 2), 'utf8')
+    fs.renameSync(temporary, this.file)
+  }
+
+  close(): void {
+    try {
+      this.flush()
+    } catch (error) {
+      this.log(`关闭时状态写入失败：${(error as Error).message}`)
+    }
+  }
+}
+
+export type { ChannelName }

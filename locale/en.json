@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Claw channel bridge",
+    "description": "Talk to your local DSH from WeChat or QQ: scan to connect, outbound only, no public IP required.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,160 @@
+/**
+ * 插件配置的缺省值与归一化。
+ *
+ * DSH bundle patch 会整块替换 config，因此这里负责把缺省值与用户覆盖合并成
+ * 一份可预测的配置；不依赖 schemastery，保持零运行时依赖。
+ */
+const CHANNELS = ['weixin', 'qq'];
+const DEFAULT_CONFIG = {
+    /** Agent 会话的工作目录；空串表示跟随 DSH 默认。 */
+    cwd: '',
+    /** 状态目录；空串表示 <DSH_HOME>/dsh-plugin-claw。 */
+    stateDir: '',
+    maxChars: 1800,
+    perMinute: 8,
+    queueLimit: 5,
+    replyTimeoutMs: 600_000,
+    approvalTimeoutMs: 120_000,
+    questionTimeoutMs: 300_000,
+    progress: true,
+    weixin: {
+        enabled: true,
+        baseUrl: 'https://ilinkai.weixin.qq.com',
+        token: '',
+        botAgent: 'dsh-plugin-claw',
+        appVersion: '2.4.6',
+        pollTimeoutSec: 35,
+        sendIntervalMs: 1200,
+        qrTimeoutMs: 240_000,
+    },
+    qq: {
+        enabled: false,
+        appId: '',
+        clientSecret: '',
+        token: '',
+        sandbox: false,
+        // GROUP_AND_C2C_EVENT：QQ 群与私聊消息。
+        intents: 1 << 25,
+        maxChars: 1500,
+        sendIntervalMs: 800,
+        // 私聊官方上限是 4 条，取 4 对私聊与群聊都安全。
+        passiveReplyLimit: 4,
+    },
+    security: {
+        owners: { weixin: [], qq: [] },
+        bootstrapOwner: true,
+        privateMode: 'allowlist',
+        privateAllow: { weixin: [], qq: [] },
+        groupMode: 'allowlist',
+        groupAllow: { weixin: [], qq: [] },
+        pairing: true,
+    },
+};
+function clone(value) {
+    return JSON.parse(JSON.stringify(value));
+}
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+/** 只覆盖缺省结构里存在的键，拼写错误不会悄悄生效。 */
+function mergeDefaults(target, source) {
+    if (!isRecord(source))
+        return;
+    for (const key of Object.keys(target)) {
+        const value = source[key];
+        if (value === undefined)
+            continue;
+        const current = target[key];
+        if (isRecord(current) && isRecord(value))
+            mergeDefaults(current, value);
+        else if (!isRecord(current))
+            target[key] = value;
+    }
+}
+function positiveInt(value, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
+    const parsed = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10);
+    if (!Number.isFinite(parsed))
+        return fallback;
+    return Math.min(max, Math.max(min, Math.trunc(parsed)));
+}
+function stringList(value) {
+    const list = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
+    return [...new Set(list.map(item => String(item).trim()).filter(Boolean))];
+}
+function oneOf(value, allowed, fallback) {
+    return typeof value === 'string' && allowed.includes(value) ? value : fallback;
+}
+function mergeChannelMaps(section) {
+    const owners = isRecord(section.owners) ? section.owners : {};
+    const privateAllow = isRecord(section.privateAllow) ? section.privateAllow : {};
+    const groupAllow = isRecord(section.groupAllow) ? section.groupAllow : {};
+    return {
+        owners: Object.fromEntries(CHANNELS.map(channel => [channel, stringList(owners[channel])])),
+        privateAllow: Object.fromEntries(CHANNELS.map(channel => [channel, stringList(privateAllow[channel])])),
+        groupAllow: Object.fromEntries(CHANNELS.map(channel => [channel, stringList(groupAllow[channel])])),
+    };
+}
+/**
+ * 把用户配置归一成完整配置。
+ * @param raw bundle patch 里的 config。
+ */
+export function normalizeConfig(raw) {
+    const config = clone(DEFAULT_CONFIG);
+    mergeDefaults(config, raw);
+    config.cwd = String(config.cwd ?? '').trim();
+    config.stateDir = String(config.stateDir ?? '').trim();
+    config.maxChars = positiveInt(config.maxChars, DEFAULT_CONFIG.maxChars, { min: 200, max: 8000 });
+    config.perMinute = positiveInt(config.perMinute, DEFAULT_CONFIG.perMinute, { min: 1, max: 120 });
+    config.queueLimit = positiveInt(config.queueLimit, DEFAULT_CONFIG.queueLimit, { min: 1, max: 50 });
+    config.replyTimeoutMs = positiveInt(config.replyTimeoutMs, DEFAULT_CONFIG.replyTimeoutMs, { min: 10_000 });
+    config.approvalTimeoutMs = positiveInt(config.approvalTimeoutMs, DEFAULT_CONFIG.approvalTimeoutMs, { min: 5_000 });
+    config.questionTimeoutMs = positiveInt(config.questionTimeoutMs, DEFAULT_CONFIG.questionTimeoutMs, { min: 5_000 });
+    config.progress = config.progress !== false;
+    config.weixin = normalizeWeixin(config.weixin);
+    config.qq = normalizeQq(config.qq);
+    config.security = normalizeSecurity(config.security);
+    // 环境变量只在配置留空时生效，便于不把密钥写进配置文件。
+    if (config.weixin.token === '')
+        config.weixin.token = String(process.env.DSH_CLAW_WEIXIN_TOKEN ?? '').trim();
+    if (config.qq.clientSecret === '')
+        config.qq.clientSecret = String(process.env.DSH_CLAW_QQ_CLIENT_SECRET ?? '').trim();
+    if (config.qq.token === '')
+        config.qq.token = String(process.env.DSH_CLAW_QQ_TOKEN ?? '').trim();
+    return config;
+}
+function normalizeWeixin(input) {
+    return {
+        enabled: input.enabled !== false,
+        baseUrl: String(input.baseUrl || DEFAULT_CONFIG.weixin.baseUrl).replace(/\/+$/, ''),
+        token: String(input.token ?? '').trim(),
+        botAgent: String(input.botAgent || DEFAULT_CONFIG.weixin.botAgent),
+        appVersion: String(input.appVersion || DEFAULT_CONFIG.weixin.appVersion),
+        pollTimeoutSec: positiveInt(input.pollTimeoutSec, DEFAULT_CONFIG.weixin.pollTimeoutSec, { min: 5, max: 60 }),
+        sendIntervalMs: positiveInt(input.sendIntervalMs, DEFAULT_CONFIG.weixin.sendIntervalMs, { min: 100, max: 60_000 }),
+        qrTimeoutMs: positiveInt(input.qrTimeoutMs, DEFAULT_CONFIG.weixin.qrTimeoutMs, { min: 30_000 }),
+    };
+}
+function normalizeQq(input) {
+    return {
+        enabled: input.enabled === true,
+        appId: String(input.appId ?? '').trim(),
+        clientSecret: String(input.clientSecret ?? '').trim(),
+        token: String(input.token ?? '').trim(),
+        sandbox: input.sandbox === true,
+        intents: positiveInt(input.intents, DEFAULT_CONFIG.qq.intents, { min: 0, max: 2 ** 31 - 1 }),
+        maxChars: positiveInt(input.maxChars, DEFAULT_CONFIG.qq.maxChars, { min: 200, max: 4000 }),
+        sendIntervalMs: positiveInt(input.sendIntervalMs, DEFAULT_CONFIG.qq.sendIntervalMs, { min: 100, max: 60_000 }),
+        passiveReplyLimit: positiveInt(input.passiveReplyLimit, DEFAULT_CONFIG.qq.passiveReplyLimit, { min: 1, max: 20 }),
+    };
+}
+function normalizeSecurity(section) {
+    const maps = mergeChannelMaps(section);
+    return {
+        ...maps,
+        bootstrapOwner: section.bootstrapOwner !== false,
+        privateMode: oneOf(section.privateMode, ['allowlist', 'open', 'disabled'], 'allowlist'),
+        groupMode: oneOf(section.groupMode, ['allowlist', 'open'], 'allowlist'),
+        pairing: section.pairing !== false,
+    };
+}
+export { DEFAULT_CONFIG };

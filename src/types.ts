@@ -1,0 +1,274 @@
+/**
+ * 渠道无关的消息类型、DSH 侧的结构化契约与插件配置类型。
+ *
+ * 这里不 import 任何 DSH 包：插件以结构化类型对接 Host，保持零运行时依赖，
+ * 也避免绑定 DSH 内部包版本。
+ */
+
+export type ChannelName = 'weixin' | 'qq'
+
+export type MediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+
+export type PeerKind = 'private' | 'group'
+
+export type Role = 'owner' | 'member' | 'none'
+
+export interface PeerRef {
+  kind: PeerKind
+  id: string
+}
+
+export interface InboundImage {
+  mediaType: MediaType
+  /** base64 数据，不含 data URL 前缀。 */
+  data: string
+  name?: string
+}
+
+/** 适配器归一化后的入站消息。 */
+export interface InboundMessage {
+  channel: ChannelName
+  account: string
+  messageId: string
+  peer: PeerRef
+  userId: string
+  userName: string
+  text: string
+  images: InboundImage[]
+  mentionSelf: boolean
+  /** iLink 的回复上下文；其它渠道可忽略。 */
+  contextToken?: string
+  /** 平台消息 id，用于引用回复。 */
+  replyTo?: string
+}
+
+/** Bridge 交给适配器的出站寻址信息。 */
+export interface OutboundPeer {
+  channel: ChannelName
+  account: string
+  kind: PeerKind
+  id: string
+  userId: string
+  contextToken?: string
+  replyTo?: string
+}
+
+export interface AdapterCapabilities {
+  maxChars: number
+  sendIntervalMs: number
+  groups: boolean
+  images: boolean
+}
+
+export interface AdapterStatus {
+  connected: boolean
+  detail?: string
+  lastEventAt?: number
+}
+
+export interface ChannelAdapter {
+  readonly channel: ChannelName
+  readonly capabilities: AdapterCapabilities
+  onMessage(handler: (message: InboundMessage) => void | Promise<void>): void
+  start(): Promise<void>
+  stop(): Promise<void>
+  sendText(peer: OutboundPeer, text: string): Promise<void>
+  sendTyping?(peer: OutboundPeer, active: boolean): Promise<void>
+  status(): AdapterStatus
+}
+
+export interface DshLogger {
+  info?(message: string): void
+}
+
+export type LoggerLike = DshLogger | ((message: string) => void)
+
+export interface AgentLike {
+  session: { id: string }
+}
+
+export interface SessionControllerLike {
+  create(request: { cwd?: string }): Promise<{ sessionId: string }>
+  resolveAgent(sessionId: string): Promise<{ agent: AgentLike } | { error: { code: string; message?: string } }>
+  prompt(request: PromptRequest, signal: AbortSignal): Promise<{ accepted: true }>
+  cancel(request: { sessionId: string }): unknown
+}
+
+export interface PromptContentText {
+  type: 'text'
+  text: string
+}
+
+export interface PromptContentImage {
+  type: 'image'
+  mediaType: MediaType
+  data: string
+  name?: string
+}
+
+export type PromptContent = PromptContentText | PromptContentImage
+
+export interface PromptRequest {
+  requestId: string
+  sessionId: string
+  mode: 'queue' | 'steer'
+  content: PromptContent[]
+  clientTimeZone?: string
+}
+
+/** session/event 的最小结构；data 按事件类型分支读取。 */
+export interface SessionEventLike {
+  type: string
+  data?: Record<string, any>
+}
+
+export interface SessionLike {
+  id: string
+}
+
+export interface ApprovalRequestLike {
+  agent?: { session?: { id?: string } }
+  toolName: string
+  reason?: string
+  displayReason?: { en?: string; [locale: string]: string | undefined }
+}
+
+export type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
+
+export interface AskUserQuestionOption {
+  label: string
+  description?: string
+}
+
+export interface AskUserQuestionItem {
+  id: string
+  question: string
+  detail?: string
+  header?: string
+  options?: AskUserQuestionOption[]
+  multiSelect?: boolean
+}
+
+export interface AskUserQuestionAnswerItem {
+  id: string
+  selected: string[]
+  custom?: string
+}
+
+export interface AskUserQuestionAnswer {
+  answers: AskUserQuestionAnswerItem[]
+}
+
+export interface AskUserQuestionRequestLike {
+  questions: AskUserQuestionItem[]
+  agent?: { session?: { id?: string } }
+}
+
+/** 插件运行所需的 Host 能力；缺失字段由 adapter/测试桩补齐。 */
+export interface DshContext {
+  logger?: DshLogger | ((name: string) => DshLogger)
+  on(event: string, listener: (...args: any[]) => any): () => void
+  sessionController: SessionControllerLike
+}
+
+// ---------------------------------------------------------------------------
+// 配置
+// ---------------------------------------------------------------------------
+
+export interface WeixinConfig {
+  enabled: boolean
+  baseUrl: string
+  token: string
+  botAgent: string
+  appVersion: string
+  pollTimeoutSec: number
+  sendIntervalMs: number
+  qrTimeoutMs: number
+}
+
+export interface QqOfficialConfig {
+  enabled: boolean
+  /** 开放平台机器人 AppID。 */
+  appId: string
+  /** 开放平台机器人 AppSecret；与 token 二选一。 */
+  clientSecret: string
+  /** 直接提供 access token 时跳过换取流程。 */
+  token: string
+  /** 使用沙箱环境（sandbox.api.sgroup.qq.com）。 */
+  sandbox: boolean
+  /** 事件订阅位；默认群与私聊事件。 */
+  intents: number
+  /** 单条消息上限。 */
+  maxChars: number
+  sendIntervalMs: number
+  /** 同一被动回复 msg_id 下允许的回复条数。 */
+  passiveReplyLimit: number
+}
+
+export interface SecurityConfig {
+  owners: Record<ChannelName, string[]>
+  bootstrapOwner: boolean
+  privateMode: 'allowlist' | 'open' | 'disabled'
+  privateAllow: Record<ChannelName, string[]>
+  groupMode: 'allowlist' | 'open'
+  groupAllow: Record<ChannelName, string[]>
+  pairing: boolean
+}
+
+export interface ClawConfig {
+  cwd: string
+  stateDir: string
+  maxChars: number
+  perMinute: number
+  queueLimit: number
+  replyTimeoutMs: number
+  approvalTimeoutMs: number
+  questionTimeoutMs: number
+  progress: boolean
+  weixin: WeixinConfig
+  qq: QqOfficialConfig
+  security: SecurityConfig
+}
+
+// ---------------------------------------------------------------------------
+// 状态
+// ---------------------------------------------------------------------------
+
+export interface PeerRecord {
+  sessionId: string
+  createdAt?: number
+  lastAt?: number
+}
+
+export interface BotRecord {
+  token?: string
+  baseUrl?: string
+  expiresAt?: number
+  ilinkBotId?: string
+  ilinkUserId?: string
+  appId?: string
+  confirmedAt?: string
+}
+
+export interface PairingRecord {
+  channel: ChannelName
+  userId: string
+  peerId: string
+  kind: PeerKind
+  name: string
+  expiresAt: number
+}
+
+export interface SecurityState {
+  owners: Partial<Record<ChannelName, string[]>>
+  privateAllow: Partial<Record<ChannelName, string[]>>
+  groupAllow: Partial<Record<ChannelName, string[]>>
+  pairings: Record<string, PairingRecord>
+}
+
+export interface StoreState {
+  version: number
+  peers: Record<string, PeerRecord>
+  bots: Record<string, BotRecord>
+  security: SecurityState
+}

@@ -1,0 +1,625 @@
+/**
+ * Channel Bridge：渠道无关的消息路由与会话生命周期。
+ *
+ * 适配器只负责把平台消息归一化成 InboundMessage、把文本发出去；这里统一处理
+ * 去重、权限、排队、会话映射、回合收集、分片与审批/提问转发。
+ */
+
+import { randomUUID } from 'node:crypto'
+import type {
+  AdapterCapabilities,
+  ApprovalOutcome,
+  ApprovalRequestLike,
+  AskUserQuestionAnswer,
+  AskUserQuestionItem,
+  AskUserQuestionRequestLike,
+  ChannelAdapter,
+  ChannelName,
+  ClawConfig,
+  DshContext,
+  InboundMessage,
+  OutboundPeer,
+  PeerRef,
+  SessionEventLike,
+  SessionLike,
+} from './types.js'
+import type { Store } from './store.js'
+import type { Security } from './security.js'
+import { splitText, stripMarkdown, progressLine, formatDuration, shortId } from './render.js'
+
+const COMMANDS = ['/help', '/new', '/stop', '/status', '/approve'] as const
+
+interface ParsedCommand {
+  name: string
+  args: string
+}
+
+interface PendingTurn {
+  requestId: string
+  sessionId: string
+  admitted: boolean
+  turn: number | undefined
+  buffer: string[]
+  startedAt: number
+  resolve: (outcome: TurnOutcome) => void
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+
+type TurnOutcome = { timedOut?: true; text?: string }
+
+interface Interaction {
+  kind: 'approval' | 'question'
+  timer: ReturnType<typeof setTimeout>
+  resolve: (value: unknown) => void
+  parse: (answer: string) => unknown
+}
+
+interface PeerState {
+  key: string
+  channel: ChannelName
+  account: string
+  peer: PeerRef
+  userId: string
+  userName: string
+  sessionId: string | undefined
+  contextToken: string | undefined
+  replyTo: string | undefined
+  queue: InboundMessage[]
+  draining: boolean
+  pending: PendingTurn | undefined
+  rate: number[]
+  lastProgressAt: number
+}
+
+export interface BridgeOptions {
+  ctx: DshContext
+  config: ClawConfig
+  store: Store
+  security: Security
+  log: (message: string) => void
+}
+
+function parseCommand(text: string): ParsedCommand | undefined {
+  const match = /^\/([a-zA-Z]+)(?:@\S+)?(?:\s+([\s\S]*))?$/.exec(String(text ?? '').trim())
+  if (match === null) return undefined
+  return { name: `/${match[1].toLowerCase()}`, args: (match[2] ?? '').trim() }
+}
+
+function isAllow(text: string): boolean {
+  return /^(允许|同意|可以|是|好|y|yes|ok|allow|1)$/i.test(String(text ?? '').trim())
+}
+
+export class Bridge {
+  private readonly adapters = new Map<ChannelName, ChannelAdapter>()
+  private readonly states = new Map<string, PeerState>()
+  private readonly sessionIndex = new Map<string, string>()
+  private readonly interactions = new Map<string, Interaction>()
+  private readonly disposers: Array<() => void> = []
+  private readonly startedAt = Date.now()
+
+  constructor(private readonly options: BridgeOptions) {}
+
+  private get ctx(): DshContext {
+    return this.options.ctx
+  }
+
+  private get config(): ClawConfig {
+    return this.options.config
+  }
+
+  private get store(): Store {
+    return this.options.store
+  }
+
+  private get security(): Security {
+    return this.options.security
+  }
+
+  private get log(): (message: string) => void {
+    return this.options.log
+  }
+
+  start(adapters: ChannelAdapter[]): void {
+    this.disposers.push(this.ctx.on('session/event', (session: SessionLike, event: SessionEventLike) => this.onSessionEvent(session, event)))
+    this.disposers.push(this.ctx.on('approval/request', (request: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>) => this.onApproval(request, next)))
+    this.disposers.push(this.ctx.on('user-questions/request', (request: AskUserQuestionRequestLike, next: () => Promise<AskUserQuestionAnswer>) => this.onQuestion(request, next)))
+
+    for (const adapter of adapters) {
+      this.adapters.set(adapter.channel, adapter)
+      adapter.onMessage(message => {
+        void this.handle(message).catch(error => this.log(`处理 ${adapter.channel} 消息失败：${(error as Error).message}`))
+      })
+      void adapter.start().catch(error => this.log(`${adapter.channel} 适配器启动失败：${(error as Error).message}`))
+    }
+    const enabled = [...this.adapters.keys()]
+    this.log(`已启动，渠道：${enabled.length === 0 ? '无' : enabled.join(', ')}`)
+  }
+
+  async stop(): Promise<void> {
+    for (const adapter of this.adapters.values()) {
+      try {
+        await adapter.stop()
+      } catch (error) {
+        this.log(`${adapter.channel} 停止失败：${(error as Error).message}`)
+      }
+    }
+    for (const state of this.states.values()) {
+      if (state.pending?.timer !== undefined) clearTimeout(state.pending.timer)
+    }
+    for (const dispose of this.disposers) dispose()
+    this.store.close()
+  }
+
+  /** 平台消息的会话键：群聊按「群 + 人」，私聊按人。 */
+  private keyOf(message: InboundMessage): string {
+    const scope = message.peer.kind === 'group' ? `${message.peer.id}:${message.userId}` : 'dm'
+    return `${message.channel}:${message.account}:${scope}`
+  }
+
+  private stateOf(message: InboundMessage): PeerState {
+    const key = this.keyOf(message)
+    let state = this.states.get(key)
+    if (state === undefined) {
+      state = {
+        key,
+        channel: message.channel,
+        account: message.account,
+        peer: message.peer,
+        userId: String(message.userId),
+        userName: message.userName ?? '',
+        sessionId: this.store.peer(key)?.sessionId,
+        contextToken: undefined,
+        replyTo: undefined,
+        queue: [],
+        draining: false,
+        pending: undefined,
+        rate: [],
+        lastProgressAt: 0,
+      }
+      this.states.set(key, state)
+      if (state.sessionId !== undefined && state.sessionId !== '') this.sessionIndex.set(state.sessionId, key)
+    } else {
+      state.peer = message.peer
+      state.userName = message.userName ?? state.userName
+    }
+    if (message.contextToken !== undefined) state.contextToken = message.contextToken
+    if (message.replyTo !== undefined) state.replyTo = message.replyTo
+    return state
+  }
+
+  async handle(message: InboundMessage): Promise<void> {
+    const text = String(message.text ?? '').trim()
+    if (!this.store.markSeen(`${message.channel}:${message.messageId}`)) return
+
+    const state = this.stateOf(message)
+    let role = this.security.roleOf(message)
+    if (role.role === 'none' && this.security.claimBootstrapOwner(message)) {
+      role = { role: 'owner', reason: 'bootstrap' }
+      await this.sendText(state, '已把你设为这个机器人的管理员。接下来直接发消息即可，/help 查看命令。')
+    }
+
+    const interaction = this.interactions.get(state.key)
+    if (interaction !== undefined && role.role !== 'none') {
+      this.resolveInteraction(state.key, text)
+      return
+    }
+
+    if (role.role === 'none') {
+      await this.rejectStranger(state, message)
+      return
+    }
+
+    const command = parseCommand(text)
+    if (command !== undefined && (COMMANDS as readonly string[]).includes(command.name)) {
+      await this.handleCommand(state, message, command, role)
+      return
+    }
+    if (command !== undefined) {
+      await this.sendText(state, `未知命令 ${command.name}，发送 /help 查看可用命令。`)
+      return
+    }
+
+    if (text === '' && message.images.length === 0) return
+    this.enqueue(state, { ...message, text })
+  }
+
+  /** 陌生人处理：私聊可申请配对，群聊静默忽略。 */
+  private async rejectStranger(state: PeerState, message: InboundMessage): Promise<void> {
+    if (message.peer.kind !== 'private' || message.text === '') return
+    const pairing = this.security.startPairing(message)
+    if (pairing === undefined) return
+    await this.sendText(
+      state,
+      `你还没有被授权使用这个机器人。\n配对码：${pairing.code}（10 分钟内有效）\n请让管理员在已授权的会话里发送 /approve ${pairing.code}。`,
+    )
+  }
+
+  private enqueue(state: PeerState, message: InboundMessage): void {
+    if (state.queue.length >= this.config.queueLimit) {
+      void this.sendText(state, '前面的消息还在处理，请稍后再发。')
+      return
+    }
+    state.queue.push(message)
+    void this.drain(state)
+  }
+
+  private async drain(state: PeerState): Promise<void> {
+    if (state.draining) return
+    state.draining = true
+    try {
+      while (state.queue.length > 0) {
+        const message = state.queue.shift()
+        if (message === undefined) break
+        await this.runTurn(state, message)
+      }
+    } finally {
+      state.draining = false
+    }
+  }
+
+  private async ensureSession(state: PeerState): Promise<string> {
+    if (state.sessionId !== undefined && state.sessionId !== '') {
+      const found = await this.ctx.sessionController.resolveAgent(state.sessionId)
+      if (!('error' in found)) {
+        this.sessionIndex.set(state.sessionId, state.key)
+        return state.sessionId
+      }
+      this.log(`会话 ${shortId(state.sessionId)} 不可恢复（${found.error.code}），将新建`)
+    }
+    const request: { cwd?: string } = this.config.cwd === '' ? {} : { cwd: this.config.cwd }
+    const created = await this.ctx.sessionController.create(request)
+    state.sessionId = created.sessionId
+    this.store.setPeer(state.key, { sessionId: created.sessionId, createdAt: Date.now() })
+    this.sessionIndex.set(created.sessionId, state.key)
+    this.log(`为 ${state.channel}/${shortId(state.userId)} 新建会话 ${shortId(created.sessionId)}`)
+    return created.sessionId
+  }
+
+  private async runTurn(state: PeerState, message: InboundMessage): Promise<void> {
+    const startedAt = Date.now()
+    let sessionId: string
+    try {
+      sessionId = await this.ensureSession(state)
+    } catch (error) {
+      await this.sendText(state, `无法创建会话：${(error as Error).message}`)
+      return
+    }
+
+    const requestId = `claw-${randomUUID()}`
+    const content: Array<{ type: 'text'; text: string } | { type: 'image'; mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string; name?: string }> = []
+    if (message.text !== '') content.push({ type: 'text', text: message.text })
+    for (const image of message.images) {
+      content.push({ type: 'image', mediaType: image.mediaType, data: image.data, ...(image.name !== undefined ? { name: image.name } : {}) })
+    }
+    if (content.length === 0) return
+
+    const result = new Promise<TurnOutcome>(resolve => {
+      const pending: PendingTurn = {
+        requestId,
+        sessionId,
+        admitted: false,
+        turn: undefined,
+        buffer: [],
+        startedAt,
+        resolve,
+        timer: undefined,
+      }
+      pending.timer = setTimeout(() => {
+        if (state.pending === pending) state.pending = undefined
+        resolve({ timedOut: true })
+      }, this.config.replyTimeoutMs)
+      state.pending = pending
+    })
+
+    try {
+      const adapter = this.adapters.get(state.channel)
+      await adapter?.sendTyping?.(this.outboundPeer(state, message), true)
+      await this.ctx.sessionController.prompt(
+        { requestId, sessionId, mode: 'queue', content, clientTimeZone: 'Asia/Shanghai' },
+        AbortSignal.timeout(30_000),
+      )
+    } catch (error) {
+      if (state.pending?.requestId === requestId) {
+        if (state.pending.timer !== undefined) clearTimeout(state.pending.timer)
+        state.pending = undefined
+      }
+      await this.sendText(state, `消息未被接受：${(error as Error).message}`)
+      return
+    }
+
+    const outcome = await result
+    await this.adapters.get(state.channel)?.sendTyping?.(this.outboundPeer(state, message), false)
+
+    if (outcome.timedOut === true) {
+      await this.sendText(state, `这一轮超过 ${formatDuration(this.config.replyTimeoutMs)} 仍未结束，已停止等待；可发送 /status 查看会话。`)
+      return
+    }
+
+    const text = stripMarkdown(outcome.text ?? '')
+    if (text === '') {
+      await this.sendText(state, '（这一轮没有文本输出）')
+      return
+    }
+    this.log(`回合完成：${state.channel}/${shortId(state.userId)}，${formatDuration(Date.now() - startedAt)}`)
+    await this.sendChunks(state, text)
+  }
+
+  private onSessionEvent(session: SessionLike, event: SessionEventLike): void {
+    const key = this.sessionIndex.get(session.id)
+    if (key === undefined) return
+    const state = this.states.get(key)
+    const pending = state?.pending
+    if (state === undefined || pending === undefined || pending.sessionId !== session.id) return
+
+    switch (event.type) {
+      case 'user/message': {
+        if (event.data?.source?.rpcId === pending.requestId) pending.admitted = true
+        break
+      }
+      case 'turn/start': {
+        if (pending.admitted) pending.turn = Number(event.data?.turn)
+        break
+      }
+      case 'assistant/message': {
+        if (!pending.admitted) break
+        if (pending.turn !== undefined && Number(event.data?.turn) !== pending.turn) break
+        const blocks = (event.data?.message?.content ?? []) as Array<{ type?: string; text?: string }>
+        const text = blocks.filter(block => block.type === 'text').map(block => block.text ?? '').join('')
+        if (text !== '') pending.buffer.push(text)
+        break
+      }
+      case 'tool/call': {
+        if (!pending.admitted || !this.config.progress) break
+        const now = Date.now()
+        if (now - state.lastProgressAt < 8000) break
+        state.lastProgressAt = now
+        void this.sendText(state, progressLine(String(event.data?.name ?? '')))
+        break
+      }
+      case 'turn/end': {
+        if (!pending.admitted) break
+        if (pending.turn !== undefined && Number(event.data?.turn) !== pending.turn) break
+        if (state.pending !== pending) break
+        state.pending = undefined
+        if (pending.timer !== undefined) clearTimeout(pending.timer)
+        pending.resolve({ text: pending.buffer.join('') })
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  private async onApproval(request: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome> {
+    const key = this.sessionIndex.get(request.agent?.session?.id ?? '')
+    if (key === undefined) return next()
+    const state = this.states.get(key)
+    if (state === undefined) return next()
+
+    const reason = request.displayReason?.zh ?? request.displayReason?.en ?? request.reason ?? ''
+    const text = [
+      `需要你的批准：${request.toolName}`,
+      reason === '' ? '' : reason,
+      `回复「允许」或「拒绝」；${formatDuration(this.config.approvalTimeoutMs)} 内未回复视为拒绝。`,
+    ].filter(Boolean).join('\n')
+
+    const answer = await this.askInteraction<{ kind: 'allowed-once' | 'rejected' }>(key, state, {
+      kind: 'approval',
+      text,
+      timeoutMs: this.config.approvalTimeoutMs,
+      fallback: { kind: 'rejected' },
+      parse: value => ({ kind: isAllow(value) ? 'allowed-once' : 'rejected' }),
+    })
+    return answer === undefined ? 'rejected' : answer.kind
+  }
+
+  private async onQuestion(request: AskUserQuestionRequestLike, next: () => Promise<AskUserQuestionAnswer>): Promise<AskUserQuestionAnswer> {
+    const key = this.sessionIndex.get(request.agent?.session?.id ?? '')
+    if (key === undefined) return next()
+    const state = this.states.get(key)
+    if (state === undefined) return next()
+
+    const questions = request.questions ?? []
+    if (questions.length === 0) return next()
+
+    const answer = await this.askInteraction<AskUserQuestionAnswer>(key, state, {
+      kind: 'question',
+      text: this.formatQuestions(questions),
+      timeoutMs: this.config.questionTimeoutMs,
+      fallback: undefined,
+      parse: value => ({ answers: this.parseAnswers(questions, value) }),
+    })
+    return answer === undefined ? next() : answer
+  }
+
+  private formatQuestions(questions: AskUserQuestionItem[]): string {
+    const lines = ['需要你回答：']
+    questions.forEach((question, index) => {
+      const prefix = questions.length > 1 ? `${index + 1}. ` : ''
+      lines.push(`${prefix}${question.question}`)
+      if (question.detail !== undefined) lines.push(`   ${question.detail}`)
+      ;(question.options ?? []).forEach((option, optionIndex) => {
+        lines.push(`   ${optionIndex + 1}) ${option.label}${option.description !== undefined ? ` — ${option.description}` : ''}`)
+      })
+    })
+    lines.push('直接回复序号；带选项时可回复多个序号（用逗号分隔），没有选项时回复文字。')
+    return lines.join('\n')
+  }
+
+  private parseAnswers(questions: AskUserQuestionItem[], answer: string): Array<{ id: string; selected: string[]; custom?: string }> {
+    const raw = String(answer ?? '').trim()
+    if (questions.length === 1) {
+      const question = questions[0]
+      const options = question.options ?? []
+      const indices = raw.split(/[,\s，、]+/).map(Number).filter(value => Number.isInteger(value) && value >= 1 && value <= options.length)
+      if (options.length > 0 && indices.length > 0) {
+        return [{ id: question.id, selected: [...new Set(indices.map(value => options[value - 1].label))] }]
+      }
+      return [{ id: question.id, selected: [], custom: raw }]
+    }
+
+    const lineMap = new Map<number, string>()
+    for (const line of raw.split(/\r?\n/)) {
+      const match = /^\s*(\d+)[.、:：)]\s*([\s\S]*)$/.exec(line)
+      if (match !== null) lineMap.set(Number(match[1]) - 1, match[2].trim())
+    }
+    return questions.map((question, index) => {
+      const value = lineMap.get(index)
+      if (value === undefined) return { id: question.id, selected: [], custom: '' }
+      const options = question.options ?? []
+      const optionIndex = Number(value)
+      if (options.length > 0 && Number.isInteger(optionIndex) && optionIndex >= 1 && optionIndex <= options.length) {
+        return { id: question.id, selected: [options[optionIndex - 1].label] }
+      }
+      return { id: question.id, selected: [], custom: value }
+    })
+  }
+
+  private askInteraction<T>(
+    key: string,
+    state: PeerState,
+    options: { kind: 'approval' | 'question'; text: string; timeoutMs: number; fallback: T | undefined; parse: (answer: string) => T },
+  ): Promise<T | undefined> {
+    return new Promise<T | undefined>(resolve => {
+      const previous = this.interactions.get(key)
+      if (previous !== undefined) {
+        clearTimeout(previous.timer)
+        previous.resolve(options.fallback)
+      }
+      const timer = setTimeout(() => {
+        this.interactions.delete(key)
+        resolve(options.fallback)
+      }, options.timeoutMs)
+      this.interactions.set(key, {
+        kind: options.kind,
+        timer,
+        resolve: value => {
+          this.interactions.delete(key)
+          resolve(value as T | undefined)
+        },
+        parse: options.parse as (answer: string) => unknown,
+      })
+      void this.sendText(state, options.text)
+    })
+  }
+
+  private resolveInteraction(key: string, text: string): void {
+    const interaction = this.interactions.get(key)
+    if (interaction === undefined) return
+    clearTimeout(interaction.timer)
+    this.interactions.delete(key)
+    interaction.resolve(interaction.parse(text))
+  }
+
+  private async handleCommand(state: PeerState, message: InboundMessage, command: ParsedCommand, role: { role: string }): Promise<void> {
+    switch (command.name) {
+      case '/help':
+        await this.sendText(state, [
+          '可用命令：',
+          '/new 新建一个会话',
+          '/stop 停止当前这一轮',
+          '/status 查看连接与会话状态',
+          '/approve <配对码> 批准一个陌生人（仅管理员）',
+        ].join('\n'))
+        return
+      case '/new': {
+        if (role.role !== 'owner') {
+          await this.sendText(state, '只有管理员可以新建会话。')
+          return
+        }
+        state.sessionId = undefined
+        this.store.removePeer(state.key)
+        await this.ensureSession(state)
+        await this.sendText(state, `已新建会话：${shortId(state.sessionId ?? '')}`)
+        return
+      }
+      case '/stop': {
+        if (state.sessionId === undefined) {
+          await this.sendText(state, '当前没有进行中的会话。')
+          return
+        }
+        this.ctx.sessionController.cancel({ sessionId: state.sessionId })
+        await this.sendText(state, '已请求停止当前这一轮。')
+        return
+      }
+      case '/status': {
+        const adapter = this.adapters.get(state.channel)
+        const status = adapter?.status() ?? { connected: false }
+        await this.sendText(state, [
+          `渠道：${state.channel}（${status.connected === true ? '已连接' : '未连接'}${status.detail !== undefined ? `，${status.detail}` : ''}）`,
+          `会话：${state.sessionId !== undefined ? shortId(state.sessionId) : '未创建'}`,
+          `权限：${this.security.describe(message)}`,
+          `队列：${state.queue.length} 条排队`,
+          `运行时长：${formatDuration(Date.now() - this.startedAt)}`,
+        ].join('\n'))
+        return
+      }
+      case '/approve': {
+        if (role.role !== 'owner') {
+          await this.sendText(state, '只有管理员可以批准配对。')
+          return
+        }
+        const result = this.security.approve(command.args)
+        await this.sendText(state, result.ok
+          ? `已批准：${result.record.channel}/${result.record.userId}`
+          : `配对码不可用（${result.reason}）。`)
+        return
+      }
+      default:
+        return
+    }
+  }
+
+  private outboundPeer(state: PeerState, message?: InboundMessage): OutboundPeer {
+    return {
+      channel: state.channel,
+      account: state.account,
+      kind: state.peer.kind,
+      id: state.peer.id,
+      userId: state.userId,
+      ...(state.contextToken !== undefined || message?.contextToken !== undefined
+        ? { contextToken: state.contextToken ?? message?.contextToken }
+        : {}),
+      ...(state.replyTo !== undefined || message?.replyTo !== undefined
+        ? { replyTo: state.replyTo ?? message?.replyTo }
+        : {}),
+    }
+  }
+
+  private async sendText(state: PeerState, text: string): Promise<void> {
+    const adapter = this.adapters.get(state.channel)
+    if (adapter === undefined) return
+    await this.waitForRate(state)
+    try {
+      await adapter.sendText(this.outboundPeer(state), text)
+    } catch (error) {
+      this.log(`${state.channel} 发送失败：${(error as Error).message}`)
+    }
+  }
+
+  private async sendChunks(state: PeerState, text: string): Promise<void> {
+    const adapter = this.adapters.get(state.channel)
+    const capabilities: AdapterCapabilities | undefined = adapter?.capabilities
+    const maxChars = capabilities?.maxChars ?? this.config.maxChars
+    const gap = capabilities?.sendIntervalMs ?? this.config.weixin.sendIntervalMs
+    const chunks = splitText(text, maxChars)
+    for (let index = 0; index < chunks.length; index += 1) {
+      if (index > 0) await new Promise(resolve => setTimeout(resolve, gap))
+      await this.sendText(state, chunks[index])
+    }
+  }
+
+  private async waitForRate(state: PeerState): Promise<void> {
+    const now = Date.now()
+    state.rate = state.rate.filter(time => now - time < 60_000)
+    if (state.rate.length < this.config.perMinute) {
+      state.rate.push(now)
+      return
+    }
+    const oldest = state.rate[0] ?? now
+    const waitMs = 60_000 - (now - oldest) + 50
+    this.log(`${state.channel} 触发限流，等待 ${Math.round(waitMs / 1000)} 秒`)
+    await new Promise(resolve => setTimeout(resolve, waitMs))
+    state.rate.push(Date.now())
+  }
+}

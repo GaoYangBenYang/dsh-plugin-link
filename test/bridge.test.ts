@@ -1,0 +1,217 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Bridge } from '../src/bridge.js'
+import { Security } from '../src/security.js'
+import { normalizeConfig } from '../src/config.js'
+import type {
+  AdapterCapabilities,
+  AdapterStatus,
+  ApprovalOutcome,
+  ChannelAdapter,
+  ChannelName,
+  DshContext,
+  InboundMessage,
+  OutboundPeer,
+  PromptRequest,
+} from '../src/types.js'
+import type { Store } from '../src/store.js'
+
+const tick = (ms = 10): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
+
+class FakeAdapter implements ChannelAdapter {
+  readonly capabilities: AdapterCapabilities = { maxChars: 100, sendIntervalMs: 0, groups: true, images: true }
+  handler: ((message: InboundMessage) => void | Promise<void>) | undefined
+  readonly sent: string[] = []
+
+  constructor(readonly channel: ChannelName) {}
+
+  onMessage(handler: (message: InboundMessage) => void | Promise<void>): void {
+    this.handler = handler
+  }
+
+  async start(): Promise<void> {}
+  async stop(): Promise<void> {}
+  async sendText(_peer: OutboundPeer, text: string): Promise<void> {
+    this.sent.push(text)
+  }
+  async sendTyping(): Promise<void> {}
+  status(): AdapterStatus {
+    return { connected: true }
+  }
+}
+
+interface Harness {
+  bridge: Bridge
+  adapter: FakeAdapter
+  sent: string[]
+  prompts: PromptRequest[]
+  listeners: (type: string) => Array<(...args: any[]) => any>
+  emit: (type: string, ...args: any[]) => void
+}
+
+function createHarness({ channel = 'weixin', config: overrides = {} }: { channel?: ChannelName; config?: Record<string, unknown> } = {}): Harness {
+  const listeners = new Map<string, Array<(...args: any[]) => any>>()
+  const prompts: PromptRequest[] = []
+  let created = 0
+
+  const ctx = {
+    logger: { info() {} },
+    on(type: string, listener: (...args: any[]) => any) {
+      const list = listeners.get(type) ?? []
+      list.push(listener)
+      listeners.set(type, list)
+      return () => {
+        const index = list.indexOf(listener)
+        if (index >= 0) list.splice(index, 1)
+      }
+    },
+    sessionController: {
+      async create() {
+        created += 1
+        return { sessionId: `session-${created}` }
+      },
+      async resolveAgent(id: string) {
+        return { agent: { session: { id } } }
+      },
+      async prompt(request: PromptRequest) {
+        prompts.push(request)
+        return { accepted: true as const }
+      },
+      cancel() {},
+    },
+  } as DshContext
+
+  const securityState = { owners: {}, privateAllow: {}, groupAllow: {}, pairings: {} }
+  const peers: Record<string, { sessionId: string }> = {}
+  const seen = new Set<string>()
+  const store = {
+    peer: (key: string) => peers[key],
+    setPeer(key: string, value: { sessionId: string }) { peers[key] = { ...(peers[key] ?? { sessionId: '' }), ...value } },
+    removePeer(key: string) { delete peers[key] },
+    security: () => securityState,
+    flush() {},
+    markSeen(id: string) {
+      if (seen.has(id)) return false
+      seen.add(id)
+      return true
+    },
+    close() {},
+    bot() { return undefined },
+    setBot() {},
+  } as unknown as Store
+
+  const config = normalizeConfig({ replyTimeoutMs: 5000, ...overrides })
+  const bridge = new Bridge({ ctx, config, store, security: new Security(config, store, () => {}), log: () => {} })
+  const adapter = new FakeAdapter(channel)
+  bridge.start([adapter])
+
+  return {
+    bridge,
+    adapter,
+    sent: adapter.sent,
+    prompts,
+    listeners: type => listeners.get(type) ?? [],
+    emit: (type, ...args) => {
+      for (const listener of listeners.get(type) ?? []) listener(...args)
+    },
+  }
+}
+
+function inbound(overrides: Partial<InboundMessage> = {}): InboundMessage {
+  return {
+    channel: 'weixin',
+    account: 'bot',
+    messageId: 'm1',
+    peer: { kind: 'private', id: 'u1' },
+    userId: 'u1',
+    userName: '测试用户',
+    text: '你好',
+    images: [],
+    mentionSelf: true,
+    ...overrides,
+  }
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 1000): Promise<void> {
+  const started = Date.now()
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error('等待条件超时')
+    await tick(10)
+  }
+}
+
+test('一轮完整流程：收到消息 → 投递 prompt → 收集回复 → 发送', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  await harness.adapter.handler?.(inbound())
+  await waitFor(() => harness.prompts.length === 1)
+
+  const request = harness.prompts[0]
+  assert.equal(request.sessionId, 'session-1')
+  assert.deepEqual(request.content, [{ type: 'text', text: '你好' }])
+
+  const session = { id: 'session-1' }
+  harness.emit('session/event', session, { type: 'user/message', data: { source: { rpcId: request.requestId } } })
+  harness.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', session, {
+    type: 'assistant/message',
+    data: { turn: 1, message: { content: [{ type: 'text', text: '**你好**，我是助手' }] } },
+  })
+  harness.emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
+  await waitFor(() => harness.sent.length === 1)
+
+  assert.deepEqual(harness.sent, ['你好，我是助手'])
+})
+
+test('平台消息重放只处理一次', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  void harness.adapter.handler?.(inbound())
+  void harness.adapter.handler?.(inbound())
+  await waitFor(() => harness.prompts.length >= 1)
+  await tick(30)
+  assert.equal(harness.prompts.length, 1)
+})
+
+test('陌生人私聊得到配对码且不会被投递给 Agent', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: [] }, bootstrapOwner: false } } })
+  void harness.adapter.handler?.(inbound({ userId: 'stranger', messageId: 'm9' }))
+  await waitFor(() => harness.sent.length === 1)
+
+  assert.equal(harness.prompts.length, 0)
+  assert.match(harness.sent[0], /配对码：\d{6}/)
+
+  const code = /配对码：(\d{6})/.exec(harness.sent[0])?.[1]
+  assert.ok(code)
+  assert.equal(harness.bridge['security'].approve(code).ok, true)
+  void harness.adapter.handler?.(inbound({ userId: 'stranger', messageId: 'm10' }))
+  await waitFor(() => harness.prompts.length === 1)
+})
+
+test('QQ 群聊消息进入会话（官方群消息只在被 @ 时到达）', async () => {
+  const harness = createHarness({
+    channel: 'qq',
+    config: { security: { owners: { qq: [] }, groupAllow: { qq: ['g1'] } } },
+  })
+  void harness.adapter.handler?.(inbound({
+    channel: 'qq',
+    messageId: 'g2',
+    peer: { kind: 'group', id: 'g1' },
+    userId: '20001',
+    mentionSelf: true,
+  }))
+  await waitFor(() => harness.prompts.length === 1)
+})
+
+test('审批请求转发到聊天，回复「允许」后返回 allowed-once', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  void harness.adapter.handler?.(inbound())
+  await waitFor(() => harness.prompts.length === 1)
+
+  const approval = { agent: { session: { id: 'session-1' } }, toolName: 'bash', reason: '需要执行命令' }
+  const listener = harness.listeners('approval/request')[0]
+  assert.ok(listener)
+  const outcome = listener(approval, () => Promise.resolve('unavailable')) as Promise<ApprovalOutcome>
+
+  await waitFor(() => harness.sent.some(text => text.includes('需要你的批准')))
+  void harness.adapter.handler?.(inbound({ messageId: 'm-answer', text: '允许' }))
+  assert.equal(await outcome, 'allowed-once')
+})

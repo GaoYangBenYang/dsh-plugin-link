@@ -1,0 +1,9 @@
+node_modules/
+build/
+*.tmp
+.DS_Store
+Thumbs.db
+# 插件运行期状态（映射、token、二维码）
+state.json
+wechat-qr.svg
+wechat-qr.txt

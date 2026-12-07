@@ -1,0 +1,16 @@
+# DSH bundle patch：插入 Channel Bridge 的 Host 行。
+# 整块 config 会替换该行的完整配置，插件内部只合并缺省值。
+- insert:
+    - id: dsh-plugin-claw
+      name: dsh-plugin-claw
+      config:
+        weixin:
+          enabled: true
+          token: ''
+        qq:
+          enabled: false
+          appId: ''
+          clientSecret: ''
+        security:
+          privateMode: allowlist
+          groupMode: allowlist
