@@ -11,6 +11,7 @@ import { Security } from './security.js'
 import { Bridge } from './bridge.js'
 import { WeixinAdapter } from './channels/weixin.js'
 import { QqOfficialAdapter } from './channels/qq-official.js'
+import { registerStatusRoutes } from './status-routes.js'
 import type { ChannelAdapter, DshContext, DshLogger } from './types.js'
 
 /** DSH 的家目录；与 profile 目录区分开。 */
@@ -31,6 +32,16 @@ function createLog(ctx: DshContext): (message: string) => void {
     const text = String(message)
     if (logger?.info !== undefined) logger.info(text)
     else console.log(`[dsh-plugin-claw] ${text}`)
+  }
+}
+
+/** 读取包版本，供状态面板展示。 */
+function readVersion(): string {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string }
+    return manifest.version ?? '0.0.0'
+  } catch {
+    return '0.0.0'
   }
 }
 
@@ -69,13 +80,31 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => {
       bridge.start(adapters)
-      log(`状态目录：${stateDir}`)
+      const wired = registerStatusRoutes(ctx, {
+        version: readVersion(),
+        config,
+        store,
+        security,
+        adapters,
+        startedAt: Date.now(),
+        qrPath: path.join(stateDir, 'wechat-qr.svg'),
+      })
+      log(`状态目录：${stateDir}${wired ? '' : '（等待 webServer，稍后注册状态路由）'}`)
       return dispose
     })
     return () => {}
   }
 
   bridge.start(adapters)
+  registerStatusRoutes(ctx, {
+    version: readVersion(),
+    config,
+    store,
+    security,
+    adapters,
+    startedAt: Date.now(),
+    qrPath: path.join(stateDir, 'wechat-qr.svg'),
+  })
   log(`状态目录：${stateDir}`)
   return () => {
     void dispose()

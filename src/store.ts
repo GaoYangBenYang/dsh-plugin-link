@@ -70,6 +70,11 @@ export class Store {
     return this.state.bots[name]
   }
 
+  /** 已建立的 peer 会话数量，供状态面板展示。 */
+  peerCount(): number {
+    return Object.keys(this.state.peers).length
+  }
+
   /**
    * 从磁盘重新读取某个 bot 记录。
    * 扫码可能由另一个插件实例完成；本实例的启动快照里没有新 token，

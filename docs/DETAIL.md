@@ -10,6 +10,7 @@
 - 权限：私聊默认白名单；群聊默认只服务白名单内的群；陌生人可通过配对码申请；首次使用自动引导管理员。
 - 审批与提问：DSH 的工具审批与 `ask_user_question` 可以转发到聊天里回答。
 - 长回答自动分片，发送限流。
+- 状态面板：侧边栏底部的 Claw 入口，展示微信二维码与连接状态、QQ 配置情况、权限与规模。
 
 ## 安装
 
@@ -17,6 +18,23 @@
 2. 微信默认启用：首次启动会生成二维码 `<DSH_HOME>/dsh-plugin-claw/wechat-qr.svg`，用手机微信扫码确认；未扫码时二维码约每 4 分钟自动刷新。
 3. QQ 需要在 q.qq.com 创建机器人，把 `qq.enabled` 设为 `true`，并填 `qq.appId` 与 `qq.clientSecret`（或在环境变量里给 `DSH_CLAW_QQ_CLIENT_SECRET`）。
 4. 修改配置后重新加载插件行即可生效。
+
+## 状态面板
+
+安装并重载后，侧边栏底部（Settings 旁）会出现 **Claw** 入口。点开后面板每 5 秒读取一次状态，显示：
+
+- 微信：连接状态、账号、最后消息时间；尚未扫码时直接显示可扫的二维码（过期自动刷新）。
+- QQ：是否启用、是否配置 AppID/AppSecret、连接状态与沙箱/正式环境。
+- 权限：管理员数量、私聊/群聊模式、配对码开关、已建会话数、运行时长。
+
+面板数据来自 Host 的只读回环路由，不包含 token、AppSecret 或消息正文：
+
+| 路由 | 内容 |
+|---|---|
+| `GET /api/dsh-plugin-claw/status` | 上述状态 JSON |
+| `GET /api/dsh-plugin-claw/wechat-qr.svg` | 当前微信登录二维码 |
+
+两个路由都只接受回环地址（socket 远端与 Host 头）的 GET 请求，响应带 `cache-control: no-store` 与 `nosniff`。面板本身注册在 `sidebar.footer.action` 槽位，使用 DSH 主题令牌，不替换任何内置 UI。
 
 ## 配置
 
@@ -65,9 +83,10 @@
 
 ## 验证状态
 
-- 已通过：TypeScript strict 构建（`tsc -p tsconfig.json`）与 22 项单元测试（分片、权限与配对、引导管理员、假渠道回合、去重、审批转发、状态持久化、二维码生成）。
+- 已通过：TypeScript strict 构建（Host + 浏览器半端）与 25 项单元测试（分片、权限与配对、引导管理员、假渠道回合、去重、审批转发、状态持久化、二维码生成、状态报告脱敏）。
 - 已通过：安装进 `desktop` profile 后插件行 `fiberPhase=active`；iLink `get_bot_qrcode` 真实返回并生成 SVG；未扫码时二维码过期后自动重新生成。
-- 未验证：扫码后的真实微信收发往返；QQ 官方 Bot 的真实 Token 换取、WebSocket 握手与收发（需要 AppID/AppSecret）。
+- 已通过：`GET /api/dsh-plugin-claw/status` 返回 200 且不含敏感字段；`/api/dsh-plugin-claw/wechat-qr.svg` 返回 SVG；客户端在 `sidebar.footer.action` 槽位注册为 `dsh-plugin-claw`（active）。
+- 未验证：面板的实际点开交互与视觉效果（需要页面端人工确认）；扫码后的真实微信收发往返；QQ 官方 Bot 的真实 Token 换取、WebSocket 握手与收发。
 
 ## 已知限制
 

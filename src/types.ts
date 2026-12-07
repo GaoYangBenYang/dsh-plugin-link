@@ -169,6 +169,8 @@ export interface DshContext {
   logger?: DshLogger | ((name: string) => DshLogger)
   on(event: string, listener: (...args: any[]) => any): () => void
   effect?(callback: () => () => void | Promise<void>): unknown
+  get?(name: string): unknown
+  inject?(names: string[], callback: (scope: Record<string, any>) => void): unknown
   sessionController: SessionControllerLike
 }
 

@@ -6,7 +6,7 @@
 
 `dsh-plugin-claw` 是 DeepSeek Harness（DSH）的 **Host 插件**，用 **TypeScript** 实现：把微信 iLink 与 QQ 官方机器人接入本地 DSH，让用户不在电脑前也能用聊天软件与本机 Agent 对话。渠道适配器只做协议归一化，Agent 仍是 DSH 自己的会话。
 
-**当前阶段：v0.2.0（TypeScript 重写）。** 已实现：配置归一化、权限与配对、首次管理员引导、peer→Session 映射、prompt 投递、回合收集、分片发送、审批/提问转发、微信 iLink 扫码与长轮询、QQ 官方 Bot WebSocket 与 REST 发送。真实微信扫码往返与 QQ 官方 AppID 联调仍待实测；改动目录结构或命令时必须同步更新本文件。
+**当前阶段：v0.3.0。** 已实现：配置归一化、权限与配对、首次管理员引导、peer→Session 映射、prompt 投递、回合收集、分片发送、审批/提问转发、微信 iLink 扫码与长轮询、QQ 官方 Bot WebSocket 与 REST 发送，以及**侧边栏 Claw 状态面板**（微信二维码 / 连接状态 / QQ 配置情况）。真实微信扫码往返与 QQ 官方 AppID 联调仍待实测；改动目录结构或命令时必须同步更新本文件。
 
 ## 2. 硬性约束（不可协商）
 
@@ -35,7 +35,8 @@ DSH Agent（每 peer 一个 Session：独立工作目录、工具、记忆）
 ```
 package.json          # exports → ./dist/index.js；scripts: build / typecheck / test
 cordis.patch.yml      # 插入 Host 插件行（config 里的 qq 段）
-tsconfig.json         # src → dist，NodeNext + strict
+tsconfig.json         # src → dist（NodeNext + strict），排除 client.ts
+tsconfig.client.json  # client.ts → dist/client.js（module: none，必须是脚本）
 tsconfig.test.json    # src + test → build，供 node --test
 icon.svg / LICENSE / locale/{zh,en}.json / docs/DETAIL.md
 vendor/qrcode.cjs     # 内置 MIT 二维码编码器（微信扫码用）
@@ -49,10 +50,12 @@ src/
   bridge.ts           # 路由、排队、回合收集、分片、审批/提问
   render.ts           # Markdown 清洗、分片、进度文案、脱敏
   media.ts            # 图片下载、魔数嗅探、AES key 解析
+  status-routes.ts    # 回环状态 JSON 与微信二维码 SVG 路由
+  client.ts           # 浏览器半端：侧边栏 Claw 入口与状态面板（脚本格式）
   channels/
     weixin.ts         # 微信 iLink 适配器
     qq-official.ts    # QQ 官方 Bot 适配器
-test/                 # node:test（TS），22 项
+test/                 # node:test（TS），25 项
 dist/                 # tsc 产物（本地构建，git 忽略；DSH 加载它）
 ```
 
@@ -101,13 +104,15 @@ DSH 升级后必须重新核对，内部 API 不保证跨版本稳定：
 ## 5. 命令
 
 ```bash
-# 构建（产物在 dist/，DSH 加载 dist/index.js）
+# 构建（Host + 浏览器半端；产物在 dist/，DSH 加载 dist/index.js 与 dist/client.js）
 node node_modules/typescript/bin/tsc -p tsconfig.json
+node node_modules/typescript/bin/tsc -p tsconfig.client.json
 
 # 类型检查（不产出）
 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit
+node node_modules/typescript/bin/tsc -p tsconfig.client.json --noEmit
 
-# 测试：先编译 src+test 到 build/，再跑 node:test
+# 测试：先编译 src+test 到 build/，再跑 node:test（25 项）
 node node_modules/typescript/bin/tsc -p tsconfig.test.json
 node --test build/test/*.test.js
 ```
@@ -121,6 +126,8 @@ node --test build/test/*.test.js
 - TypeScript strict，`module`/`moduleResolution` 均为 `NodeNext`；源码 import 写 `.js` 扩展名（编译后指向产物）。
 - 不要在 `src/` 里写 `.js`；所有运行代码先进 TS，再经 `dist/` 发布。
 - 每个适配器实现 `ChannelAdapter`：`start` / `stop` / `onMessage` / `sendText` / `sendTyping?` / `status` / `capabilities`。
+- **浏览器半端必须是普通脚本**：`src/client.ts` 由 `tsconfig.client.json`（`module: none`）编译，不得出现 import/export；工厂 id 必须等于包名 `dsh-plugin-claw`。一旦被当成 ESM 编译出 `export {}`，打包脚本会语法错误、整个面板静默消失。
+- 状态接口只读且只接受回环来源；不要把 token、AppSecret、消息正文放进 `/api/dsh-plugin-claw/*` 的响应。
 - 所有 I/O 失败必须向上抛或落日志，禁止静默 `catch {}`；重连使用退避，不写无限紧循环。
 - 配置由 `src/config.ts` 归一化并夹取范围，不导出 schemastery `Config`；新增字段必须同时改类型、缺省值、归一化与 `docs/DETAIL.md`。
 - 日志中文、结构化、带渠道与 peer 的哈希标识；禁止打印 token、AppSecret、二维码内容、消息全文与绝对路径。
@@ -164,7 +171,7 @@ node --test build/test/*.test.js
 2. **QQ 官方联调**：在 q.qq.com 建机器人 → 填 `qq.appId`/`qq.clientSecret` → 私聊与群 @ 验证。
 3. **`need_verifycode` 交互**：微信扫码要求配对数字时当前会中止，需要补输入通道。
 4. **`member` 工具白名单**：群内成员目前与 owner 工具面相同。
-5. **设置页与状态面板**（client 半端）：展示连接状态、白名单、二维码。
+5. **面板内配置编辑**：目前面板只展示状态；QQ 的 AppID/AppSecret 仍需改 bundle 配置。
 6. **QQ 富媒体**：图片发送需要先上传换 `file_info`，当前只做文本。
 
 未决问题：群内 `member` 的工具白名单具体包含哪些工具；是否需要按群设置独立工作目录。
