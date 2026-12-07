@@ -56,11 +56,10 @@ const CSS = `
   appearance: none;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
   min-height: 38px;
-  padding: 8px 0;
+  padding: 8px 10px;
   border: 0;
   border-radius: 10px;
   background: transparent;
@@ -71,6 +70,27 @@ const CSS = `
 .claw-seat:active { background: var(--claw-soft); }
 .claw-seat:focus { outline: none; }
 .claw-seat:focus-visible { outline: 2px solid var(--claw-accent); outline-offset: 1px; }
+.claw-seat-brand {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--claw-fg);
+  letter-spacing: .01em;
+}
+.claw-seat-channel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--claw-muted);
+  white-space: nowrap;
+}
+.claw-seat--rail {
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+.claw-seat--rail .claw-seat-brand,
+.claw-seat--rail .claw-seat-channel-label { display: none; }
 .claw-dot {
   width: 8px;
   height: 8px;
@@ -95,7 +115,7 @@ const CSS = `
 .claw-card {
   width: 430px;
   max-width: calc(100vw - 32px);
-  max-height: 84vh;
+  height: min(560px, 84vh);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -140,6 +160,7 @@ const CSS = `
 .claw-close:focus { outline: none; }
 .claw-close:focus-visible { outline: 2px solid var(--claw-accent); outline-offset: 1px; }
 .claw-body {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -290,6 +311,34 @@ const CSS = `
 .claw-note--warn { color: var(--claw-warn); background: color-mix(in srgb, var(--claw-warn) 10%, transparent); }
 .claw-note--error { color: var(--claw-danger); background: color-mix(in srgb, var(--claw-danger) 10%, transparent); }
 .claw-note--ok { color: var(--claw-success); background: color-mix(in srgb, var(--claw-success) 10%, transparent); }
+.claw-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.claw-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--claw-soft);
+  min-width: 0;
+}
+.claw-stat-label {
+  color: var(--claw-muted);
+  font-size: 10px;
+  line-height: 14px;
+}
+.claw-stat-value {
+  color: var(--claw-fg);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .claw-foot {
   display: flex;
   align-items: center;
@@ -594,11 +643,20 @@ window.__ModuleLoader__.load({
 
       const meta: any[] = []
       if (security !== undefined) {
-        meta.push(h('div', { key: 'meta', className: 'claw-note' }, [
-          `管理员 ${security.owners} · 私聊 ${security.privateMode} · 群聊 ${security.groupMode}`,
-          h('br', { key: 'b' }),
-          `${status?.peers ?? 0} 个会话 · 运行 ${formatUptime(status?.uptimeMs ?? 0)}`,
-        ]))
+        const stats: Array<[string, string]> = [
+          ['管理员', String(security.owners)],
+          ['私聊', security.privateMode],
+          ['群聊', security.groupMode],
+          ['配对码', security.pairing ? '开启' : '关闭'],
+          ['会话', String(status?.peers ?? 0)],
+          ['运行', formatUptime(status?.uptimeMs ?? 0)],
+        ]
+        meta.push(h('div', { key: 'stats', className: 'claw-stats' }, stats.map(function (entry) {
+          return h('div', { key: entry[0], className: 'claw-stat' }, [
+            h('span', { key: 'l', className: 'claw-stat-label' }, entry[0]),
+            h('span', { key: 'v', className: 'claw-stat-value', title: entry[1] }, entry[1]),
+          ])
+        })))
       }
       if (state.error !== '') {
         meta.push(h('div', { key: 'err', className: 'claw-note claw-note--error' }, `状态读取失败：${state.error}`))
@@ -649,11 +707,12 @@ window.__ModuleLoader__.load({
       ])
     }
 
-    function Seat() {
+    function Seat(props: { wide?: boolean }) {
       const [open, setOpen] = useState(false)
       const { status } = useStatus(15000)
       const weixinView = channelView('weixin', status?.weixin)
       const qqView = channelView('qq', status?.qq)
+      const rail = props?.wide === false
 
       useEffect(function () {
         if (!open) return undefined
@@ -662,17 +721,25 @@ window.__ModuleLoader__.load({
         return function () { window.removeEventListener('keydown', onKey) }
       }, [open])
 
+      function channel(name: string, view: any) {
+        return h('span', { key: name, className: 'claw-seat-channel' }, [
+          h('span', { key: 'l', className: 'claw-seat-channel-label' }, name),
+          dot(view.tone),
+        ])
+      }
+
       return h('div', { className: 'claw', style: { width: '100%' } }, [
         h('button', {
           key: 'btn',
           type: 'button',
-          className: 'claw-seat',
+          className: rail ? 'claw-seat claw-seat--rail' : 'claw-seat',
           title: `Claw：微信${weixinView.label}，QQ${qqView.label}`,
           'aria-label': `打开 Claw 渠道桥：微信${weixinView.label}，QQ${qqView.label}`,
           onClick: function () { setOpen(true) },
         }, [
-          dot(weixinView.tone),
-          dot(qqView.tone),
+          h('span', { key: 'brand', className: 'claw-seat-brand' }, 'Claw'),
+          channel('微信', weixinView),
+          channel('QQ', qqView),
         ]),
         open ? h(Panel, { key: 'panel', onClose: function () { setOpen(false) } }) : null,
       ])
