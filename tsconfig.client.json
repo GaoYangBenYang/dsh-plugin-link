@@ -5,6 +5,7 @@
     "lib": ["ES2022"],
     "types": [],
     "strict": true,
+    "alwaysStrict": false,
     "skipLibCheck": true,
     "outDir": "dist",
     "rootDir": "src",

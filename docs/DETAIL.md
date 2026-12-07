@@ -36,6 +36,8 @@
 
 两个路由都只接受回环地址（socket 远端与 Host 头）的 GET 请求，响应带 `cache-control: no-store` 与 `nosniff`。面板本身注册在 `sidebar.footer.action` 槽位，使用 DSH 主题令牌，不替换任何内置 UI。
 
+面板配色参考 `deepseek-usage`：浅色 `#F5F6F8 / #FFFFFF / #1F2329 / #4D6BFE`，深色自动切换；按钮无原生边框，悬停有柔和底色，键盘聚焦时显示品牌色焦点环而不是浏览器黑框。
+
 ## 配置
 
 | 字段 | 默认 | 说明 |

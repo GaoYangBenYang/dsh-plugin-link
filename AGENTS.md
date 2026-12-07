@@ -127,6 +127,7 @@ node --test build/test/*.test.js
 - 不要在 `src/` 里写 `.js`；所有运行代码先进 TS，再经 `dist/` 发布。
 - 每个适配器实现 `ChannelAdapter`：`start` / `stop` / `onMessage` / `sendText` / `sendTyping?` / `status` / `capabilities`。
 - **浏览器半端必须是普通脚本**：`src/client.ts` 由 `tsconfig.client.json`（`module: none`）编译，不得出现 import/export；工厂 id 必须等于包名 `dsh-plugin-claw`。一旦被当成 ESM 编译出 `export {}`，打包脚本会语法错误、整个面板静默消失。
+- **client bundle 的顶层声明必须包在 IIFE 或 factory 内**：DSH 会把多个插件 bundle 拼进同一个 combo 脚本，顶层 `const CSS` / `PLUGIN_ID` 之类会与其他插件冲突，导致整段脚本语法错误、槽位静默丢失。
 - 状态接口只读且只接受回环来源；不要把 token、AppSecret、消息正文放进 `/api/dsh-plugin-claw/*` 的响应。
 - 所有 I/O 失败必须向上抛或落日志，禁止静默 `catch {}`；重连使用退避，不写无限紧循环。
 - 配置由 `src/config.ts` 归一化并夹取范围，不导出 schemastery `Config`；新增字段必须同时改类型、缺省值、归一化与 `docs/DETAIL.md`。
