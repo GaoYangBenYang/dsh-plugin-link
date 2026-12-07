@@ -70,13 +70,14 @@ div:has(> [data-slot='sidebar.footer.action']) { flex-wrap: wrap; }
 }
 .claw-seat {
   appearance: none;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
   height: 32px;
   min-height: 32px;
-  padding: 0 6px;
+  padding: 6px;
   border: 0;
   border-radius: 8px;
   background: transparent;
