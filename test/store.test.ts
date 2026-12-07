@@ -6,7 +6,7 @@ import path from 'node:path'
 import { Store } from '../src/store.js'
 
 function temporaryFile(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claw-store-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'link-store-'))
   return path.join(dir, 'state.json')
 }
 

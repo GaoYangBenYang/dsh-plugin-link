@@ -4,9 +4,9 @@
 
 ## 1. 项目是什么
 
-`dsh-plugin-claw` 是 DeepSeek Harness（DSH）的 **Host 插件**，用 **TypeScript** 实现：把微信 iLink 与 QQ 官方机器人接入本地 DSH，让用户不在电脑前也能用聊天软件与本机 Agent 对话。渠道适配器只做协议归一化，Agent 仍是 DSH 自己的会话。
+`dsh-plugin-link` 是 DeepSeek Harness（DSH）的 **Host 插件**，用 **TypeScript** 实现：把微信 iLink 与 QQ 官方机器人接入本地 DSH，让用户不在电脑前也能用聊天软件与本机 Agent 对话。渠道适配器只做协议归一化，Agent 仍是 DSH 自己的会话。
 
-**当前阶段：v0.4.0。** 已实现：配置归一化、权限与配对、首次管理员引导、peer→Session 映射、prompt 投递、回合收集、分片发送、审批/提问转发、微信 iLink 扫码与长轮询、QQ 官方 Bot WebSocket 与 REST 发送，以及**侧边栏 Claw 面板**（双渠道指示灯、按渠道分页、微信二维码预览/重置、QQ AppID 配置）。真实微信扫码往返与 QQ 官方 AppID 联调仍待实测；改动目录结构或命令时必须同步更新本文件。
+**当前阶段：v0.5.0。** 由 `dsh-plugin-claw` 更名为 `dsh-plugin-link`，默认状态目录同步改名并自动迁移旧目录。已实现：配置归一化、权限与配对、首次管理员引导、peer→Session 映射、prompt 投递、回合收集、分片发送、审批/提问转发、微信 iLink 扫码与长轮询、QQ 官方 Bot WebSocket 与 REST 发送，以及**侧边栏 Link 面板**（双渠道指示灯、按渠道分页、微信二维码预览/重置、QQ AppID 配置）。真实微信扫码往返与 QQ 官方 AppID 联调仍待实测；改动目录结构或命令时必须同步更新本文件。
 
 ## 2. 硬性约束（不可协商）
 
@@ -52,7 +52,7 @@ src/
   media.ts            # 图片下载、魔数嗅探、AES key 解析
   status-routes.ts    # 回环状态/二维码读接口 + 微信重置、QQ 配置写接口
   runtime-config.ts   # 面板保存的配置覆盖 bundle patch
-  client.ts           # 浏览器半端：侧边栏 Claw 入口与面板（脚本格式）
+  client.ts           # 浏览器半端：侧边栏 Link 入口与面板（脚本格式）
   channels/
     weixin.ts         # 微信 iLink 适配器
     qq-official.ts    # QQ 官方 Bot 适配器
@@ -64,7 +64,8 @@ dist/                 # tsc 产物（本地构建，git 忽略；DSH 加载它�
 
 - 映射键：`channel:account:peer`（私聊按人；群聊按「群 + 发送者」）。
 - 每个键最多一个活跃 Session；首次消息创建，`/new` 换新，`/stop` 取消当前轮。
-- 映射持久化在 `<DSH_HOME>/dsh-plugin-claw/state.json`。**这是对 `ctx.storageDomain` 的显式例外**：storageDomain 需要 schemastery/zod 依赖，与「零运行时依赖」冲突；写入走临时文件 + rename。
+- 映射持久化在 `<DSH_HOME>/dsh-plugin-link/state.json`。**这是对 `ctx.storageDomain` 的显式例外**：storageDomain 需要 schemastery/zod 依赖，与「零运行时依赖」冲突；写入走临时文件 + rename。
+- 从旧版升级时默认目录自动迁移：`<DSH_HOME>/dsh-plugin-claw` → `dsh-plugin-link`；自定义 `stateDir` 不迁移。
 - 同一 Session 同时只允许一轮；后到消息进 DSH inbox 排队。
 
 ### 3.3 已核实的 DSH 集成点（Desktop 0.2.2-rc.5）
@@ -127,7 +128,7 @@ node --test build/test/*.test.js
 - TypeScript strict，`module`/`moduleResolution` 均为 `NodeNext`；源码 import 写 `.js` 扩展名（编译后指向产物）。
 - 不要在 `src/` 里写 `.js`；所有运行代码先进 TS，再经 `dist/` 发布。
 - 每个适配器实现 `ChannelAdapter`：`start` / `stop` / `onMessage` / `sendText` / `sendTyping?` / `status` / `capabilities`。
-- **浏览器半端必须是普通脚本**：`src/client.ts` 由 `tsconfig.client.json`（`module: none`）编译，不得出现 import/export；工厂 id 必须等于包名 `dsh-plugin-claw`。一旦被当成 ESM 编译出 `export {}`，打包脚本会语法错误、整个面板静默消失。
+- **浏览器半端必须是普通脚本**：`src/client.ts` 由 `tsconfig.client.json`（`module: none`）编译，不得出现 import/export；工厂 id 必须等于包名 `dsh-plugin-link`。一旦被当成 ESM 编译出 `export {}`，打包脚本会语法错误、整个面板静默消失。
 - **client bundle 的顶层声明必须包在 IIFE 或 factory 内**：DSH 会把多个插件 bundle 拼进同一个 combo 脚本，顶层 `const CSS` / `PLUGIN_ID` 之类会与其他插件冲突，导致整段脚本语法错误、槽位静默丢失。
 - 读接口只接受回环 GET；写接口只接受回环 JSON POST 且校验同源 Origin（微信重置、QQ 配置）。token / AppSecret 只落状态文件，不出现在任何响应或日志。
 - 所有 I/O 失败必须向上抛或落日志，禁止静默 `catch {}`；重连使用退避，不写无限紧循环。

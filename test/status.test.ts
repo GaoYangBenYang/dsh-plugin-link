@@ -6,7 +6,7 @@ import os from 'node:os'
 import { buildStatusReport } from '../src/status-routes.js'
 import { normalizeConfig } from '../src/config.js'
 import { Security } from '../src/security.js'
-import type { ChannelAdapter, ClawConfig, InboundMessage, OutboundPeer } from '../src/types.js'
+import type { ChannelAdapter, LinkConfig, InboundMessage, OutboundPeer } from '../src/types.js'
 import type { Store } from '../src/store.js'
 
 function fakeStore(): Store {
@@ -32,7 +32,7 @@ function fakeAdapter(channel: 'weixin' | 'qq', connected: boolean): ChannelAdapt
 }
 
 test('状态报告只包含非敏感字段', () => {
-  const config: ClawConfig = normalizeConfig({})
+  const config: LinkConfig = normalizeConfig({})
   const store = fakeStore()
   const security = new Security(config, store, () => {})
   const report = buildStatusReport({
@@ -59,7 +59,7 @@ test('状态报告只包含非敏感字段', () => {
 })
 
 test('未登录时报告 hasToken=false 且二维码可用', () => {
-  const config: ClawConfig = normalizeConfig({})
+  const config: LinkConfig = normalizeConfig({})
   const store = {
     peerCount: () => 0,
     bot: () => undefined,
@@ -68,7 +68,7 @@ test('未登录时报告 hasToken=false 且二维码可用', () => {
   } as unknown as Store
   const security = new Security(config, store, () => {})
 
-  const qrPath = path.join(os.tmpdir(), `claw-qr-${process.pid}.svg`)
+  const qrPath = path.join(os.tmpdir(), `link-qr-${process.pid}.svg`)
   fs.writeFileSync(qrPath, '<svg/>')
   try {
     const report = buildStatusReport({

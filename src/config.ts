@@ -5,14 +5,14 @@
  * 一份可预测的配置；不依赖 schemastery，保持零运行时依赖。
  */
 
-import type { ChannelName, ClawConfig, QqOfficialConfig, SecurityConfig, WeixinConfig } from './types.js'
+import type { ChannelName, LinkConfig, QqOfficialConfig, SecurityConfig, WeixinConfig } from './types.js'
 
 const CHANNELS: ChannelName[] = ['weixin', 'qq']
 
-const DEFAULT_CONFIG: ClawConfig = {
+const DEFAULT_CONFIG: LinkConfig = {
   /** Agent 会话的工作目录；空串表示跟随 DSH 默认。 */
   cwd: '',
-  /** 状态目录；空串表示 <DSH_HOME>/dsh-plugin-claw。 */
+  /** 状态目录；空串表示 <DSH_HOME>/dsh-plugin-link。 */
   stateDir: '',
   maxChars: 1800,
   perMinute: 8,
@@ -25,7 +25,7 @@ const DEFAULT_CONFIG: ClawConfig = {
     enabled: true,
     baseUrl: 'https://ilinkai.weixin.qq.com',
     token: '',
-    botAgent: 'dsh-plugin-claw',
+    botAgent: 'dsh-plugin-link',
     appVersion: '2.4.6',
     pollTimeoutSec: 35,
     sendIntervalMs: 1200,
@@ -105,7 +105,7 @@ function mergeChannelMaps(section: Record<string, unknown>): Pick<SecurityConfig
  * 把用户配置归一成完整配置。
  * @param raw bundle patch 里的 config。
  */
-export function normalizeConfig(raw: unknown): ClawConfig {
+export function normalizeConfig(raw: unknown): LinkConfig {
   const config = clone(DEFAULT_CONFIG)
   mergeDefaults(config as unknown as Record<string, unknown>, raw)
 
@@ -124,9 +124,9 @@ export function normalizeConfig(raw: unknown): ClawConfig {
   config.security = normalizeSecurity(config.security as unknown as Record<string, unknown>)
 
   // 环境变量只在配置留空时生效，便于不把密钥写进配置文件。
-  if (config.weixin.token === '') config.weixin.token = String(process.env.DSH_CLAW_WEIXIN_TOKEN ?? '').trim()
-  if (config.qq.clientSecret === '') config.qq.clientSecret = String(process.env.DSH_CLAW_QQ_CLIENT_SECRET ?? '').trim()
-  if (config.qq.token === '') config.qq.token = String(process.env.DSH_CLAW_QQ_TOKEN ?? '').trim()
+  if (config.weixin.token === '') config.weixin.token = String(process.env.DSH_LINK_WEIXIN_TOKEN ?? process.env.DSH_CLAW_WEIXIN_TOKEN ?? '').trim()
+  if (config.qq.clientSecret === '') config.qq.clientSecret = String(process.env.DSH_LINK_QQ_CLIENT_SECRET ?? process.env.DSH_CLAW_QQ_CLIENT_SECRET ?? '').trim()
+  if (config.qq.token === '') config.qq.token = String(process.env.DSH_LINK_QQ_TOKEN ?? process.env.DSH_CLAW_QQ_TOKEN ?? '').trim()
 
   return config
 }

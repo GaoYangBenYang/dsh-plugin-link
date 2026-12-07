@@ -7,15 +7,15 @@
 
 import fs from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { ChannelAdapter, ClawConfig, DshContext } from './types.js'
+import type { ChannelAdapter, LinkConfig, DshContext } from './types.js'
 import type { Security } from './security.js'
 import type { Store } from './store.js'
 import { shortId } from './render.js'
 
-export const STATUS_PATH = '/api/dsh-plugin-claw/status'
-export const QR_PATH = '/api/dsh-plugin-claw/wechat-qr.svg'
-export const WEIXIN_RESET_PATH = '/api/dsh-plugin-claw/weixin/reset'
-export const QQ_CONFIG_PATH = '/api/dsh-plugin-claw/qq/config'
+export const STATUS_PATH = '/api/dsh-plugin-link/status'
+export const QR_PATH = '/api/dsh-plugin-link/wechat-qr.svg'
+export const WEIXIN_RESET_PATH = '/api/dsh-plugin-link/weixin/reset'
+export const QQ_CONFIG_PATH = '/api/dsh-plugin-link/qq/config'
 
 const MAX_BODY_BYTES = 16 * 1024
 
@@ -64,7 +64,7 @@ export interface StatusReport {
 
 export interface StatusInput {
   version: string
-  config: ClawConfig
+  config: LinkConfig
   store: Store
   security: Security
   listAdapters: () => ChannelAdapter[]

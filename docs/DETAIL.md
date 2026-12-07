@@ -1,4 +1,4 @@
-# Claw 渠道桥
+# Link 渠道桥
 
 用微信或 QQ 与本地 DeepSeek Harness 对话。插件运行在 DSH Host 进程里，只建立出站连接：不需要公网 IP、域名、备案或入站端口。用 TypeScript 实现，运行时零第三方依赖。
 
@@ -10,18 +10,19 @@
 - 权限：私聊默认白名单；群聊默认只服务白名单内的群；陌生人可通过配对码申请；首次使用自动引导管理员。
 - 审批与提问：DSH 的工具审批与 `ask_user_question` 可以转发到聊天里回答。
 - 长回答自动分片，发送限流。
-- 状态面板：侧边栏底部的 Claw 入口，展示微信二维码与连接状态、QQ 配置情况、权限与规模。
+- 状态面板：侧边栏底部的 Link 入口，展示微信二维码与连接状态、QQ 配置情况、权限与规模。
 
 ## 安装
 
 1. 克隆后先 `npm install`（只装 TypeScript 与 `@types/node`）并 `npm run build` 生成 `dist/`；再在 DSH 中通过 **Plugins → Add plugin** 选择本目录，或让 agent 用 `plugin_manager` 安装。
-2. 微信默认启用：首次启动会生成二维码 `<DSH_HOME>/dsh-plugin-claw/wechat-qr.svg`，用手机微信扫码确认；未扫码时二维码约每 4 分钟自动刷新。
-3. QQ 需要在 q.qq.com 创建机器人，把 `qq.enabled` 设为 `true`，并填 `qq.appId` 与 `qq.clientSecret`（或在环境变量里给 `DSH_CLAW_QQ_CLIENT_SECRET`）。
-4. 修改配置后重新加载插件行即可生效。
+2. 微信默认启用：首次启动会生成二维码 `<DSH_HOME>/dsh-plugin-link/wechat-qr.svg`，用手机微信扫码确认；未扫码时二维码约每 4 分钟自动刷新。
+3. QQ 需要在 q.qq.com 创建机器人，把 `qq.enabled` 设为 `true`，并填 `qq.appId` 与 `qq.clientSecret`（或在环境变量里给 `DSH_LINK_QQ_CLIENT_SECRET`；旧版 `DSH_CLAW_*` 仍兼容读取）。
+4. 从旧版升级时，`<DSH_HOME>/dsh-plugin-claw` 会在首次启动时自动迁移为 `dsh-plugin-link`，登录态、会话映射与白名单保留；自定义 `stateDir` 不做迁移。
+5. 修改配置后重新加载插件行即可生效。
 
 ## 状态面板
 
-安装并重载后，侧边栏底部会出现一整行的 **Claw** 入口（与 `deepseek-usage` 相同的独占行布局）：左侧 `Claw`，右侧是微信与 QQ 的官方品牌图标加状态指示灯；后续新增渠道会继续在右侧排列并自动换行。悬停/读屏可看到两个渠道的当前状态。
+安装并重载后，侧边栏底部会出现一整行的 **Link** 入口（与 `deepseek-usage` 相同的独占行布局）：左侧 `Link`，右侧是微信与 QQ 的官方品牌图标加状态指示灯；后续新增渠道会继续在右侧排列并自动换行。悬停/读屏可看到两个渠道的当前状态。
 
 点开后按渠道分页：
 
@@ -33,12 +34,12 @@
 
 | 路由 | 方法 | 内容 |
 |---|---|---|
-| `/api/dsh-plugin-claw/status` | GET | 渠道状态 JSON |
-| `/api/dsh-plugin-claw/wechat-qr.svg` | GET | 当前微信登录二维码 |
-| `/api/dsh-plugin-claw/weixin/reset` | POST | 清除微信登录态并重新扫码 |
-| `/api/dsh-plugin-claw/qq/config` | POST | 保存 QQ AppID/AppSecret 并重连 |
+| `/api/dsh-plugin-link/status` | GET | 渠道状态 JSON |
+| `/api/dsh-plugin-link/wechat-qr.svg` | GET | 当前微信登录二维码 |
+| `/api/dsh-plugin-link/weixin/reset` | POST | 清除微信登录态并重新扫码 |
+| `/api/dsh-plugin-link/qq/config` | POST | 保存 QQ AppID/AppSecret 并重连 |
 
-读接口只接受回环 GET；写接口只接受回环 JSON POST，并校验 `Origin` 与 `Host` 同源，响应均带 `no-store` 与 `nosniff`。面板注册在 `sidebar.footer.action` 槽位，不替换任何内置 UI。QQ 配置保存在 `<DSH_HOME>/dsh-plugin-claw/state.json`，启动时覆盖 bundle patch 的默认值，因此不需要改 profile。
+读接口只接受回环 GET；写接口只接受回环 JSON POST，并校验 `Origin` 与 `Host` 同源，响应均带 `no-store` 与 `nosniff`。面板注册在 `sidebar.footer.action` 槽位，不替换任何内置 UI。QQ 配置保存在 `<DSH_HOME>/dsh-plugin-link/state.json`，启动时覆盖 bundle patch 的默认值，因此不需要改 profile。
 
 面板配色参考 `deepseek-usage`：浅色 `#F5F6F8 / #FFFFFF / #1F2329 / #4D6BFE`，深色自动切换；按钮无原生边框，悬停有柔和底色，键盘聚焦时显示品牌色焦点环而不是浏览器黑框。
 
@@ -47,7 +48,7 @@
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `cwd` | 空 | Agent 会话工作目录；空表示跟随 DSH 默认 |
-| `stateDir` | 空 | 状态目录；空表示 `<DSH_HOME>/dsh-plugin-claw` |
+| `stateDir` | 空 | 状态目录；空表示 `<DSH_HOME>/dsh-plugin-link`（旧版 `dsh-plugin-claw` 自动迁移） |
 | `maxChars` | `1800` | 单条消息默认上限，适配器可覆盖 |
 | `perMinute` | `8` | 每个会话每分钟最多发送条数 |
 | `queueLimit` | `5` | 每个会话排队消息上限 |
@@ -56,14 +57,14 @@
 | `questionTimeoutMs` | `300000` | 提问等待，超时退回其它 answerer |
 | `progress` | `true` | 是否发送工具进度提示 |
 | `weixin.enabled` | `true` | 是否启用微信 |
-| `weixin.token` | 空 | iLink bot token；空则扫码或读环境变量 `DSH_CLAW_WEIXIN_TOKEN` |
+| `weixin.token` | 空 | iLink bot token；空则扫码或读环境变量 `DSH_LINK_WEIXIN_TOKEN` |
 | `weixin.baseUrl` | `https://ilinkai.weixin.qq.com` | 微信 API 入口 |
 | `weixin.pollTimeoutSec` | `35` | 长轮询超时 |
 | `weixin.sendIntervalMs` | `1200` | 微信分片间隔 |
 | `qq.enabled` | `false` | 是否启用 QQ 官方 Bot |
 | `qq.appId` | 空 | 开放平台机器人 AppID |
-| `qq.clientSecret` | 空 | 开放平台 AppSecret；也可用 `DSH_CLAW_QQ_CLIENT_SECRET` |
-| `qq.token` | 空 | 直接给 access token 时跳过换取流程；也可用 `DSH_CLAW_QQ_TOKEN` |
+| `qq.clientSecret` | 空 | 开放平台 AppSecret；也可用 `DSH_LINK_QQ_CLIENT_SECRET` |
+| `qq.token` | 空 | 直接给 access token 时跳过换取流程；也可用 `DSH_LINK_QQ_TOKEN` |
 | `qq.sandbox` | `false` | 使用沙箱 REST 域名（沙箱域名以开放平台实际为准） |
 | `qq.intents` | `33554432` | 事件订阅位，默认 `GROUP_AND_C2C_EVENT` |
 | `qq.maxChars` | `1500` | QQ 单条消息上限 |
@@ -91,7 +92,8 @@
 
 - 已通过：TypeScript strict 构建（Host + 浏览器半端）与 28 项单元测试（分片、权限与配对、引导管理员、假渠道回合、去重、审批转发、状态持久化、二维码生成、状态报告脱敏、运行时配置覆盖）。
 - 已通过：安装进 `desktop` profile 后插件行 `fiberPhase=active`；iLink `get_bot_qrcode` 真实返回并生成 SVG；未扫码时二维码过期后自动重新生成。
-- 已通过：`GET /status` 返回 200；`GET /wechat-qr.svg` 返回 SVG；`GET /weixin/reset` 返回 405、无 appId 的 `POST /qq/config` 返回 400、错误 Content-Type 返回 415；客户端在 `sidebar.footer.action` 槽位注册为 `dsh-plugin-claw`（active）。
+- 已通过：`GET /status` 返回 200；`GET /wechat-qr.svg` 返回 SVG；`GET /weixin/reset` 返回 405、无 appId 的 `POST /qq/config` 返回 400、错误 Content-Type 返回 415；客户端在 `sidebar.footer.action` 槽位注册为 `dsh-plugin-link`（active）。
+- 已通过：更名后旧状态目录自动迁移为 `dsh-plugin-link`，登录态、会话数与管理员保留；`/api/dsh-plugin-link/*` 返回 200，旧 `/api/dsh-plugin-claw/*` 已注销。
 - 未验证：面板重置二维码/保存 QQ 配置后的真实链路（会改动登录态与凭据，留给用户操作）；扫码后的真实微信收发往返；QQ 官方 Bot 的真实 Token 换取、WebSocket 握手与收发。
 
 ## 已知限制

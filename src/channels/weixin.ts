@@ -17,7 +17,7 @@ import type {
   AdapterCapabilities,
   AdapterStatus,
   ChannelAdapter,
-  ClawConfig,
+  LinkConfig,
   InboundImage,
   InboundMessage,
   OutboundPeer,
@@ -97,7 +97,7 @@ export class WeixinAdapter implements ChannelAdapter {
   readonly channel = 'weixin' as const
   readonly capabilities: AdapterCapabilities
 
-  private readonly config: ClawConfig['weixin']
+  private readonly config: LinkConfig['weixin']
   private readonly store: Store
   private readonly log: (message: string) => void
   private readonly stateDir: string
@@ -112,7 +112,7 @@ export class WeixinAdapter implements ChannelAdapter {
   private baseUrl = ''
   private account = 'weixin'
 
-  constructor({ config, store, log, stateDir }: { config: ClawConfig; store: Store; log: (message: string) => void; stateDir: string }) {
+  constructor({ config, store, log, stateDir }: { config: LinkConfig; store: Store; log: (message: string) => void; stateDir: string }) {
     this.config = config.weixin
     this.store = store
     this.log = log

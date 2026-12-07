@@ -309,7 +309,7 @@ export class QqOfficialAdapter implements ChannelAdapter {
         token: `QQBot ${token}`,
         intents: this.config.intents || INTENT_GROUP_AND_C2C,
         shard: [0, 1],
-        properties: { $os: process.platform, $browser: 'dsh-plugin-claw', $device: 'dsh-plugin-claw' },
+        properties: { $os: process.platform, $browser: 'dsh-plugin-link', $device: 'dsh-plugin-link' },
       },
     })
   }

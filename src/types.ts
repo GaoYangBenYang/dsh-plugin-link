@@ -218,7 +218,7 @@ export interface SecurityConfig {
   pairing: boolean
 }
 
-export interface ClawConfig {
+export interface LinkConfig {
   cwd: string
   stateDir: string
   maxChars: number

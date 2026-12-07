@@ -6,7 +6,7 @@
  * 管理员，否则没有人能批准配对码。
  */
 
-import type { ChannelName, ClawConfig, InboundMessage, Role } from './types.js'
+import type { ChannelName, LinkConfig, InboundMessage, Role } from './types.js'
 import type { Store } from './store.js'
 
 type AllowKind = 'owners' | 'privateAllow' | 'groupAllow'
@@ -18,7 +18,7 @@ export interface RoleDecision {
 
 export class Security {
   constructor(
-    private readonly config: ClawConfig,
+    private readonly config: LinkConfig,
     private readonly store: Store,
     private readonly log: (message: string) => void,
   ) {}

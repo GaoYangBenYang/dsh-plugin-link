@@ -15,7 +15,7 @@ import type {
   AskUserQuestionRequestLike,
   ChannelAdapter,
   ChannelName,
-  ClawConfig,
+  LinkConfig,
   DshContext,
   InboundMessage,
   OutboundPeer,
@@ -73,7 +73,7 @@ interface PeerState {
 
 export interface BridgeOptions {
   ctx: DshContext
-  config: ClawConfig
+  config: LinkConfig
   store: Store
   security: Security
   log: (message: string) => void
@@ -104,7 +104,7 @@ export class Bridge {
     return this.options.ctx
   }
 
-  private get config(): ClawConfig {
+  private get config(): LinkConfig {
     return this.options.config
   }
 
@@ -315,7 +315,7 @@ export class Bridge {
       return
     }
 
-    const requestId = `claw-${randomUUID()}`
+    const requestId = `link-${randomUUID()}`
     const content: Array<{ type: 'text'; text: string } | { type: 'image'; mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string; name?: string }> = []
     if (message.text !== '') content.push({ type: 'text', text: message.text })
     for (const image of message.images) {

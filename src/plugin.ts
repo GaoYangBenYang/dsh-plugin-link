@@ -25,14 +25,14 @@ function createLog(ctx: DshContext): (message: string) => void {
   let logger: DshLogger | undefined
   try {
     const raw = ctx.logger
-    logger = typeof raw === 'function' ? raw('dsh-plugin-claw') : raw
+    logger = typeof raw === 'function' ? raw('dsh-plugin-link') : raw
   } catch {
     logger = undefined
   }
   return message => {
     const text = String(message)
     if (logger?.info !== undefined) logger.info(text)
-    else console.log(`[dsh-plugin-claw] ${text}`)
+    else console.log(`[dsh-plugin-link] ${text}`)
   }
 }
 
@@ -47,13 +47,54 @@ function readVersion(): string {
 }
 
 /**
+ * 旧版状态目录改名迁移，保住已扫码的登录态与 peer 映射。
+ * 只在默认目录下迁移；用户自定义 stateDir 时不动任何目录。
+ */
+function migrateLegacyStateDir(stateDir: string, log: (message: string) => void): void {
+  if (path.basename(stateDir) !== 'dsh-plugin-link') return
+  const legacy = path.join(path.dirname(stateDir), 'dsh-plugin-claw')
+  if (fs.existsSync(stateDir) || !fs.existsSync(legacy)) return
+  try {
+    fs.renameSync(legacy, stateDir)
+    log('已迁移旧状态目录：dsh-plugin-claw → dsh-plugin-link')
+  } catch (error) {
+    try {
+      fs.cpSync(legacy, stateDir, { recursive: true })
+      log(`旧状态目录已复制（rename 失败：${(error as Error).message}）`)
+    } catch (copyError) {
+      log(`旧状态目录迁移失败：${(copyError as Error).message}`)
+    }
+  }
+}
+
+/**
  * 启动插件。
  * @returns 卸载函数。
  */
 export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
   const config = normalizeConfig(rawConfig)
   const log = createLog(ctx)
-  const stateDir = config.stateDir === '' ? path.join(resolveDshHome(), 'dsh-plugin-claw') : config.stateDir
+
+  // 先停上一代（含改名前的旧键），再迁移/写入状态目录，避免旧适配器继续写二维码。
+  const registry = globalThis as typeof globalThis & {
+    __dshPluginLinkDispose?: () => Promise<void>
+    __dshPluginLinkAdapters?: ChannelAdapter[]
+    __dshClawDispose?: () => Promise<void>
+    __dshClawAdapters?: ChannelAdapter[]
+  }
+  const previousAdapterKeys = ['__dshPluginLinkAdapters', '__dshClawAdapters'] as const
+  for (const key of previousAdapterKeys) {
+    const previousAdapters = registry[key]
+    if (previousAdapters !== undefined) {
+      for (const adapter of previousAdapters) void adapter.stop()
+      delete registry[key]
+    }
+  }
+  if (registry.__dshPluginLinkDispose !== undefined) void registry.__dshPluginLinkDispose()
+  if (registry.__dshClawDispose !== undefined) void registry.__dshClawDispose()
+
+  const stateDir = config.stateDir === '' ? path.join(resolveDshHome(), 'dsh-plugin-link') : config.stateDir
+  migrateLegacyStateDir(stateDir, log)
   fs.mkdirSync(stateDir, { recursive: true })
 
   const store = new Store(path.join(stateDir, 'state.json'), log)
@@ -67,23 +108,11 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
   if (config.weixin.enabled) adapters.push(new WeixinAdapter({ config, store, log, stateDir }))
   if (config.qq.enabled) adapters.push(new QqOfficialAdapter({ config: config.qq, log }))
 
-  // HMR 会先加载新代再卸载旧代；用 globalThis 登记，确保同一渠道只有一代理在跑，
-  // 避免两个实例抢同一个 bot、并用已失效的 Cordis 上下文处理消息。
-  const registry = globalThis as typeof globalThis & {
-    __dshClawDispose?: () => Promise<void>
-    __dshClawAdapters?: ChannelAdapter[]
-  }
-  if (registry.__dshClawAdapters !== undefined) {
-    for (const adapter of registry.__dshClawAdapters) void adapter.stop()
-    delete registry.__dshClawAdapters
-  }
-  if (registry.__dshClawDispose !== undefined) void registry.__dshClawDispose()
-
   const dispose = (): Promise<void> => {
-    if (registry.__dshClawDispose === dispose) delete registry.__dshClawDispose
+    if (registry.__dshPluginLinkDispose === dispose) delete registry.__dshPluginLinkDispose
     return bridge.stop()
   }
-  registry.__dshClawDispose = dispose
+  registry.__dshPluginLinkDispose = dispose
 
   const qrPath = path.join(stateDir, 'wechat-qr.svg')
 
