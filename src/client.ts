@@ -18,6 +18,10 @@ const WEIXIN_RESET_URL = '/api/dsh-plugin-claw/weixin/reset'
 const QQ_CONFIG_URL = '/api/dsh-plugin-claw/qq/config'
 const STYLE_ID = 'dsh-plugin-claw-styles'
 
+// simple-icons（CC0 1.0）的微信 / QQ 官方品牌路径，内嵌以避免外部资源请求。
+const WECHAT_ICON = 'M8.691 2.188C3.891 2.188 0 5.476 0 9.53c0 2.212 1.17 4.203 3.002 5.55a.59.59 0 0 1 .213.665l-.39 1.48c-.019.07-.048.141-.048.213 0 .163.13.295.29.295a.326.326 0 0 0 .167-.054l1.903-1.114a.864.864 0 0 1 .717-.098 10.16 10.16 0 0 0 2.837.403c.276 0 .543-.027.811-.05-.857-2.578.157-4.972 1.932-6.446 1.703-1.415 3.882-1.98 5.853-1.838-.576-3.583-4.196-6.348-8.596-6.348zM5.785 5.991c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178A1.17 1.17 0 0 1 4.623 7.17c0-.651.52-1.18 1.162-1.18zm5.813 0c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178 1.17 1.17 0 0 1-1.162-1.178c0-.651.52-1.18 1.162-1.18zm5.34 2.867c-1.797-.052-3.746.512-5.28 1.786-1.72 1.428-2.687 3.72-1.78 6.22.942 2.453 3.666 4.229 6.884 4.229.826 0 1.622-.12 2.361-.336a.722.722 0 0 1 .598.082l1.584.926a.272.272 0 0 0 .14.047c.134 0 .24-.111.24-.247 0-.06-.023-.12-.038-.177l-.327-1.233a.582.582 0 0 1-.023-.156.49.49 0 0 1 .201-.398C23.024 18.48 24 16.82 24 14.98c0-3.21-2.931-5.837-6.656-6.088V8.89c-.135-.01-.27-.027-.407-.03zm-2.53 3.274c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.97-.982zm4.844 0c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.969-.982z'
+const QQ_ICON = 'M21.395 15.035a40 40 0 0 0-.803-2.264l-1.079-2.695c.001-.032.014-.562.014-.836C19.526 4.632 17.351 0 12 0S4.474 4.632 4.474 9.241c0 .274.013.804.014.836l-1.08 2.695a39 39 0 0 0-.802 2.264c-1.021 3.283-.69 4.643-.438 4.673.54.065 2.103-2.472 2.103-2.472 0 1.469.756 3.387 2.394 4.771-.612.188-1.363.479-1.845.835-.434.32-.379.646-.301.778.343.578 5.883.369 7.482.189 1.6.18 7.14.389 7.483-.189.078-.132.132-.458-.301-.778-.483-.356-1.233-.646-1.846-.836 1.637-1.384 2.393-3.302 2.393-4.771 0 0 1.563 2.537 2.103 2.472.251-.03.581-1.39-.438-4.673'
+
 const CSS = `
 .claw {
   --claw-surface: #FFFFFF;
@@ -105,12 +109,21 @@ div:has(> [data-slot='sidebar.footer.action']) { flex-wrap: wrap; }
 .claw-seat-channel {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   font-size: 12px;
   line-height: 1;
   color: var(--claw-muted);
   white-space: nowrap;
 }
+.claw-brand-icon {
+  width: 14px;
+  height: 14px;
+  display: block;
+  flex: 0 0 auto;
+}
+.claw-brand-icon--wechat { color: #07C160; }
+.claw-brand-icon--qq { color: #12B7F5; }
+.claw-seat-layer--rail .claw-seat-channel .claw-brand-icon { display: none; }
 .claw-seat-layer--rail {
   flex: none;
   width: 36px;
@@ -443,6 +456,17 @@ window.__ModuleLoader__.load({
       return h('span', { className: `claw-dot claw-dot--${tone}`, 'aria-hidden': 'true' })
     }
 
+    function brandIcon(kind: 'wechat' | 'qq') {
+      return h('svg', {
+        className: `claw-brand-icon claw-brand-icon--${kind}`,
+        viewBox: '0 0 24 24',
+        width: 14,
+        height: 14,
+        'aria-hidden': 'true',
+        focusable: 'false',
+      }, h('path', { key: 'p', d: kind === 'wechat' ? WECHAT_ICON : QQ_ICON, fill: 'currentColor' }))
+    }
+
     function row(label: string, value: string, mono?: boolean) {
       return h('div', { className: 'claw-row' }, [
         h('span', { key: 'l', className: 'claw-label' }, label),
@@ -668,13 +692,17 @@ window.__ModuleLoader__.load({
       const qqView = channelView('qq', status?.qq)
       const security = status?.security
 
-      const tabButton = function (key: string, label: string, view: any) {
+      function tabButton(key: string, label: string, view: any) {
         return h('button', {
           key,
           type: 'button',
           className: tab === key ? 'claw-tab claw-tab--active' : 'claw-tab',
           onClick: function () { setTab(key) },
-        }, [dot(view.tone), h('span', { key: 'l' }, label)])
+        }, [
+          brandIcon(key === 'qq' ? 'qq' : 'wechat'),
+          h('span', { key: 'l' }, label),
+          dot(view.tone),
+        ])
       }
 
       const content = tab === 'qq'
@@ -761,11 +789,13 @@ window.__ModuleLoader__.load({
         return function () { window.removeEventListener('keydown', onKey) }
       }, [open])
 
-      function channel(name: string, view: any) {
-        return h('span', { key: name, className: 'claw-seat-channel' }, [
-          h('span', { key: 'l', className: 'claw-seat-channel-label' }, name),
-          dot(view.tone),
-        ])
+      function channel(kind: 'wechat' | 'qq', name: string, view: any) {
+        return h('span', {
+          key: kind,
+          className: 'claw-seat-channel',
+          title: `${name}：${view.label}`,
+          'aria-label': `${name}：${view.label}`,
+        }, [brandIcon(kind), dot(view.tone)])
       }
 
       return h('div', {
@@ -781,8 +811,8 @@ window.__ModuleLoader__.load({
         }, [
           h('span', { key: 'brand', className: 'claw-seat-brand' }, 'Claw'),
           h('span', { key: 'channels', className: 'claw-seat-channels' }, [
-            channel('微信', weixinView),
-            channel('QQ', qqView),
+            channel('wechat', '微信', weixinView),
+            channel('qq', 'QQ', qqView),
           ]),
         ]),
         open ? h(Panel, { key: 'panel', onClose: function () { setOpen(false) } }) : null,
