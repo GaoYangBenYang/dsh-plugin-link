@@ -13,7 +13,7 @@
 
 ## 安装
 
-1. 在 DSH 中通过 **Plugins → Add plugin** 选择本目录，或让 agent 用 `plugin_manager` 安装；仓库内的 `dist/` 是已编译产物。
+1. 克隆后先 `npm install`（只装 TypeScript 与 `@types/node`）并 `npm run build` 生成 `dist/`；再在 DSH 中通过 **Plugins → Add plugin** 选择本目录，或让 agent 用 `plugin_manager` 安装。
 2. 微信默认启用：首次启动会生成二维码 `<DSH_HOME>/dsh-plugin-claw/wechat-qr.svg`，用手机微信扫码确认；未扫码时二维码约每 4 分钟自动刷新。
 3. QQ 需要在 q.qq.com 创建机器人，把 `qq.enabled` 设为 `true`，并填 `qq.appId` 与 `qq.clientSecret`（或在环境变量里给 `DSH_CLAW_QQ_CLIENT_SECRET`）。
 4. 修改配置后重新加载插件行即可生效。

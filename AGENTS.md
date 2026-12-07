@@ -53,7 +53,7 @@ src/
     weixin.ts         # 微信 iLink 适配器
     qq-official.ts    # QQ 官方 Bot 适配器
 test/                 # node:test（TS），22 项
-dist/                 # tsc 产物，DSH 实际加载的代码
+dist/                 # tsc 产物（本地构建，git 忽略；DSH 加载它）
 ```
 
 ### 3.2 会话映射
@@ -113,6 +113,8 @@ node --test build/test/*.test.js
 ```
 
 `package.json` 里等价为 `npm run build` / `npm run typecheck` / `npm test`。安装本地目录用 `plugin_manager install_bundle` 或 `dsh plugin --profile desktop add <绝对路径>`；`desktop` profile 由桌面端独占管理，不要用 `npx @deepseek-ai/dsh`。
+
+克隆后先 `npm install`（只会装 `typescript` 与 `@types/node`）并 `npm run build`，否则没有 `dist/` 可加载。`dist/`、`build/`、`package-lock.json` 均不入库。
 
 ## 6. 代码规范
 
