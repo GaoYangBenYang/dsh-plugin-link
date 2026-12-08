@@ -9,14 +9,15 @@ import { normalizeConfig } from './config.js'
 import { Store } from './store.js'
 import { Security } from './security.js'
 import { Bridge } from './bridge.js'
-import { applyStoredOverrides } from './runtime-config.js'
+import { applyStoredOverrides, applyStoredNotify } from './runtime-config.js'
 import { LinkWorkspace } from './workspace.js'
 import type { WorkspaceRegistryLike } from './workspace.js'
 import { registerLinkPushTool } from './tool.js'
 import { WeixinAdapter } from './channels/weixin.js'
 import { QqOfficialAdapter } from './channels/qq-official.js'
 import { registerStatusRoutes } from './status-routes.js'
-import type { ChannelAdapter, DshContext, DshLogger } from './types.js'
+import type { StatusReport } from './status-routes.js'
+import type { ChannelAdapter, DshContext, DshLogger, NotifySettings } from './types.js'
 
 /** DSH 的家目录；与 profile 目录区分开。 */
 export function resolveDshHome(): string {
@@ -114,6 +115,8 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
   const store = new Store(path.join(stateDir, 'state.json'), log)
   // 面板保存过的渠道配置覆盖 bundle patch；状态文件里没有的字段仍用 patch。
   applyStoredOverrides(config, store)
+  // 通知设置同理：面板保存一次后重启仍然生效。
+  applyStoredNotify(config, store)
 
   const security = new Security(config, store, log)
   // 新会话的 cwd 决定侧边栏分组：默认指向 <DSH_HOME>/link 的 Link 工作区。
@@ -166,6 +169,26 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
       await bridge.setAdapter(new QqOfficialAdapter({ config: config.qq, log }))
       log('QQ 配置已保存并重新连接')
       return { ok: true }
+    },
+    saveNotify: async (settings: NotifySettings): Promise<{ ok: boolean; error?: string; notify?: StatusReport['notify'] }> => {
+      store.setNotifySettings(settings)
+      applyStoredNotify(config, store)
+      const stats = bridge.notifyStats()
+      return {
+        ok: true,
+        notify: {
+          enabled: config.notify.enabled,
+          channels: [...config.notify.channels],
+          progress: config.notify.progress,
+          completion: config.notify.completion,
+          subagents: config.notify.subagents,
+          minIntervalMs: config.notify.minIntervalMs,
+          sent: stats.sent,
+          lastAt: stats.lastAt > 0 ? stats.lastAt : null,
+          lastError: stats.lastError ?? null,
+          activeSubagents: stats.activeSubagents,
+        },
+      }
     },
   }
 

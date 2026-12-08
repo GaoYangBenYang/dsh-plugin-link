@@ -87,7 +87,8 @@ link_push({ channel: 'weixin', text: '构建完成：dist/ 已更新，用时 3 
 - 通知目标优先用 `notify.peer`；为空时要求该渠道只有一个已授权私聊对象（多渠道时建议留空，让每个渠道各自解析）。微信需要该对象最近一次入站消息的 `context_token`，QQ 按主动消息发送；
 - 聊天来源的会话不重复推送（它本来就会把进度和回复发回聊天）；
 - 子代理：同一父会话的一批子代理只在**第一个开始**时推一条「🤖 子代理开始」，**整批结束**时推一条「✅ 子代理全部完成（累计 N 个）」；父会话的工具进度会带「子代理 N 个运行中」，完成摘要会带「含 N 个子代理」。`notify.subagents` 可整体关闭；
-- `/status` 的 `notify` 段会显示 `enabled`、`sent`、`lastAt`、`lastError`、`activeSubagents`，便于确认通知有没有发出去。
+- 也可以直接在侧边栏 **Link 面板 → 通知页**统一设置：总开关、推送渠道、工具进度、完成通知、子代理通知、进度间隔；保存后立即生效并写入本地状态文件（重启仍生效），面板保存的值会覆盖 `cordis.patch.yml` 里的缺省值。
+- `/status` 的 `notify` 段会显示 `enabled`、`channels`、`progress`、`completion`、`subagents`、`minIntervalMs`、`sent`、`lastAt`、`lastError`、`activeSubagents`，便于确认通知有没有发出去。
 
 ## 配置
 
@@ -117,6 +118,8 @@ link_push({ channel: 'weixin', text: '构建完成：dist/ 已更新，用时 3 
 | `notify.completion` | `true` | 是否推送完成通知 |
 | `notify.subagents` | `true` | 是否推送子代理开始/批次完成 |
 | `notify.minIntervalMs` | `60000` | 同一会话两次进度通知的最小间隔 |
+
+面板「通知」页保存的设置会写入 `<DSH_HOME>/dsh-plugin-link/state.json`，优先于上表缺省值；面板只覆盖显式保存过的字段。
 
 配置写在 bundle 的 `cordis.patch.yml` 里；面板保存的 QQ 凭据会覆盖它，并保存在本地状态文件。token / AppSecret 不会出现在状态响应或日志里。
 
@@ -176,6 +179,7 @@ node --test build/test/*.test.js
 - 已通过：自动完成通知（2026-12-08）——定时会话跑完一轮后微信收到「✅ 会话 … 已完成」；进度通知按 `minIntervalMs` 节流。
 - 已通过：子代理批次通知（2026-12-08）——刷新 `context_token` 后收到「🤖 子代理开始」与「✅ 子代理全部完成（累计 1 个）」两条。
 - 已通过：微信 + QQ 双渠道通知（2026-12-08）——`channels: [weixin, qq]` 时同一个子代理批次在两个渠道各收到开始/全部完成两条。
+- 已通过：通知设置接口与持久化（2026-12-08）——`POST /api/dsh-plugin-link/notify/config` 切换 `subagents` 后 `/status` 立即反映，并写入 `state.json`；面板「通知」页已在 GUI 确认表格与保存正常。
 - 已修正、待真机确认：审批/提问转发优先级（此前桌面客户端先 claim，微信/QQ 收不到提示）。
 - 待验证：长回答分片到手机、扫码 `need_verifycode` 交互、QQ 官方 Bot 完整收发、面板重置二维码/保存 QQ 配置的真实链路。
 

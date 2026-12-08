@@ -16,6 +16,7 @@ const STATUS_URL = '/api/dsh-plugin-link/status'
 const QR_URL = '/api/dsh-plugin-link/wechat-qr.svg'
 const WEIXIN_RESET_URL = '/api/dsh-plugin-link/weixin/reset'
 const QQ_CONFIG_URL = '/api/dsh-plugin-link/qq/config'
+const NOTIFY_CONFIG_URL = '/api/dsh-plugin-link/notify/config'
 const STYLE_ID = 'dsh-plugin-link-styles'
 
 // simple-icons（CC0 1.0）的微信 / QQ 官方品牌路径，内嵌以避免外部资源请求。
@@ -255,6 +256,51 @@ div:has(> [data-slot='sidebar.footer.action']) { flex-wrap: wrap; }
 }
 .dsh-link-tab:focus { outline: none; }
 .dsh-link-tab:focus-visible { outline: 2px solid var(--dsh-link-accent); outline-offset: -1px; }
+.dsh-link-table {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--dsh-link-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.dsh-link-tr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--dsh-link-border);
+}
+.dsh-link-tr:first-child { border-top: 0; }
+.dsh-link-td-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.dsh-link-td-title { font-size: 12.5px; font-weight: 600; line-height: 18px; }
+.dsh-link-td-hint { color: var(--dsh-link-muted); font-size: 11px; line-height: 15px; }
+.dsh-link-td-control { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; }
+.dsh-link-check {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--dsh-link-accent);
+  cursor: pointer;
+}
+.dsh-link-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--dsh-link-fg);
+  font-size: 12px;
+  cursor: pointer;
+}
+.dsh-link-select {
+  appearance: auto;
+  height: 30px;
+  padding: 0 8px;
+}
 .dsh-link-status {
   display: flex;
   align-items: center;
@@ -468,6 +514,20 @@ window.__ModuleLoader__.load({
         'aria-hidden': 'true',
         focusable: 'false',
       }, h('path', { key: 'p', d: kind === 'wechat' ? WECHAT_ICON : QQ_ICON, fill: 'currentColor' }))
+    }
+
+    function notifyIcon() {
+      return h('svg', {
+        className: 'dsh-link-brand-icon',
+        viewBox: '0 0 24 24',
+        width: 14,
+        height: 14,
+        'aria-hidden': 'true',
+        focusable: 'false',
+      }, [
+        h('path', { key: 'b', d: 'M12 3a5 5 0 0 0-5 5v3.1L5.4 15h13.2L17 11.1V8a5 5 0 0 0-5-5Z', fill: 'currentColor' }),
+        h('path', { key: 'c', d: 'M10 17.2a2 2 0 0 0 4 0Z', fill: 'currentColor' }),
+      ])
     }
 
     function row(label: string, value: string, mono?: boolean) {
@@ -687,12 +747,137 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dsh-link-form' }, children)
     }
 
+    function NotifyTab(props: { status: any; reload: () => void }) {
+      const { status, reload } = props
+      const [enabled, setEnabled] = useState(false)
+      const [weixin, setWeixin] = useState(true)
+      const [qq, setQq] = useState(false)
+      const [progress, setProgress] = useState(true)
+      const [completion, setCompletion] = useState(true)
+      const [subagents, setSubagents] = useState(true)
+      const [seconds, setSeconds] = useState(60)
+      const [loaded, setLoaded] = useState(false)
+      const [busy, setBusy] = useState(false)
+      const [message, setMessage] = useState(null)
+
+      useEffect(function () {
+        if (loaded) return
+        const value = status?.notify
+        if (value === undefined || value === null) return
+        const channels: string[] = Array.isArray(value.channels) ? value.channels : []
+        setEnabled(value.enabled === true)
+        setWeixin(channels.indexOf('weixin') >= 0)
+        setQq(channels.indexOf('qq') >= 0)
+        setProgress(value.progress !== false)
+        setCompletion(value.completion !== false)
+        setSubagents(value.subagents !== false)
+        setSeconds(Math.max(30, Math.round(Number(value.minIntervalMs ?? 60000) / 1000)))
+        setLoaded(true)
+      }, [status, loaded])
+
+      const selected = [weixin ? 'weixin' : '', qq ? 'qq' : ''].filter(Boolean)
+      const view = {
+        tone: enabled ? 'ok' : 'idle',
+        label: enabled ? '通知已开启' : '通知已关闭',
+        detail: `${selected.length} 个渠道 · 已发送 ${status?.notify?.sent ?? 0} 条`,
+      }
+
+      function check(checked: boolean, onChange: () => void) {
+        return h('input', {
+          type: 'checkbox',
+          className: 'dsh-link-check',
+          checked,
+          onChange,
+        })
+      }
+
+      function settingRow(key: string, title: string, hint: string, control: any) {
+        return h('div', { key, className: 'dsh-link-tr' }, [
+          h('div', { key: 'l', className: 'dsh-link-td-label' }, [
+            h('span', { key: 't', className: 'dsh-link-td-title' }, title),
+            h('span', { key: 'h', className: 'dsh-link-td-hint' }, hint),
+          ]),
+          h('div', { key: 'c', className: 'dsh-link-td-control' }, control),
+        ])
+      }
+
+      const children: any[] = [statusLine(view)]
+
+      children.push(h('div', { key: 'table', className: 'dsh-link-table' }, [
+        settingRow('enabled', '自动通知', '总开关；关闭后不再推送任何进度/完成/子代理消息', check(enabled, function () { setEnabled(!enabled) })),
+        settingRow('channels', '推送渠道', '每个渠道独立解析目标；单渠道失败不影响另一个', [
+          h('label', { key: 'wx', className: 'dsh-link-check-label' }, [
+            check(weixin, function () { setWeixin(!weixin) }),
+            '微信',
+          ]),
+          h('label', { key: 'qq', className: 'dsh-link-check-label' }, [
+            check(qq, function () { setQq(!qq) }),
+            'QQ',
+          ]),
+        ]),
+        settingRow('progress', '工具进度', '按下面的间隔节流，避免打满微信低频额度', check(progress, function () { setProgress(!progress) })),
+        settingRow('completion', '完成通知', '每个回合结束推一条摘要', check(completion, function () { setCompletion(!completion) })),
+        settingRow('subagents', '子代理通知', '首个开始推一条、整批完成推一条；父会话进度会带运行中数量', check(subagents, function () { setSubagents(!subagents) })),
+        settingRow('interval', '进度间隔', '同一会话两次工具进度的最小间隔', h('select', {
+          className: 'dsh-link-input dsh-link-select',
+          value: String(seconds),
+          onChange: function (event: any) { setSeconds(Number(event.target.value)) },
+        }, [30, 60, 120, 300, 600].map(function (value) {
+          return h('option', { key: String(value), value: String(value) }, value < 60 ? `${value} 秒` : `${value / 60} 分钟`)
+        }))),
+      ]))
+
+      children.push(h('div', { key: 'actions', className: 'dsh-link-actions' }, [
+        h('button', {
+          key: 'save',
+          type: 'button',
+          className: 'dsh-link-btn dsh-link-btn--primary',
+          disabled: busy || selected.length === 0,
+          onClick: async function () {
+            setBusy(true)
+            setMessage(null)
+            try {
+              await postJson(NOTIFY_CONFIG_URL, {
+                enabled,
+                channels: selected,
+                progress,
+                completion,
+                subagents,
+                minIntervalMs: seconds * 1000,
+              })
+              setMessage({ tone: 'ok', text: '通知设置已保存并立即生效。' })
+              reload()
+            } catch (error: any) {
+              setMessage({ tone: 'error', text: `保存失败：${error?.message ?? error}` })
+            } finally {
+              setBusy(false)
+            }
+          },
+        }, '保存设置'),
+      ]))
+
+      if (selected.length === 0) {
+        children.push(h('div', { key: 'nochannel', className: 'dsh-link-note dsh-link-note--warn' }, '至少选择一个推送渠道才能保存。'))
+      }
+      if (message !== null) {
+        children.push(h('div', { key: 'msg', className: `dsh-link-note dsh-link-note--${message.tone}` }, message.text))
+      }
+      children.push(h('div', { key: 'hint', className: 'dsh-link-note' }, '通知设置保存在本地状态文件；重启后继续生效。目标沿用已记录的已授权私聊对象，微信需要有效的 context_token。'))
+
+      return h('div', { className: 'dsh-link-form' }, children)
+    }
+
     function Panel(props: { onClose: () => void }) {
       const state = useStatus(5000)
       const status = state.status
       const [tab, setTab] = useState('weixin')
       const weixinView = channelView('weixin', status?.weixin)
       const qqView = channelView('qq', status?.qq)
+      const notifyView = {
+        tone: status?.notify?.enabled === true ? 'ok' : 'idle',
+        label: status?.notify?.enabled === true ? '已开启' : '已关闭',
+        detail: '',
+      }
       const security = status?.security
 
       function tabButton(key: string, label: string, view: any) {
@@ -702,7 +887,7 @@ window.__ModuleLoader__.load({
           className: tab === key ? 'dsh-link-tab dsh-link-tab--active' : 'dsh-link-tab',
           onClick: function () { setTab(key) },
         }, [
-          brandIcon(key === 'qq' ? 'qq' : 'wechat'),
+          key === 'notify' ? notifyIcon() : brandIcon(key === 'qq' ? 'qq' : 'wechat'),
           h('span', { key: 'l' }, label),
           dot(view.tone),
         ])
@@ -710,7 +895,9 @@ window.__ModuleLoader__.load({
 
       const content = tab === 'qq'
         ? h(QqTab, { key: 'qq', status, view: qqView, reload: state.reload })
-        : h(WeixinTab, { key: 'weixin', status, view: weixinView, reload: state.reload })
+        : tab === 'notify'
+          ? h(NotifyTab, { key: 'notify', status, reload: state.reload })
+          : h(WeixinTab, { key: 'weixin', status, view: weixinView, reload: state.reload })
 
       const meta: any[] = []
       if (security !== undefined) {
@@ -761,6 +948,7 @@ window.__ModuleLoader__.load({
             h('div', { key: 'tabs', className: 'dsh-link-tabs' }, [
               tabButton('weixin', '微信', weixinView),
               tabButton('qq', 'QQ', qqView),
+              tabButton('notify', '通知', notifyView),
             ]),
             content,
             ...meta,

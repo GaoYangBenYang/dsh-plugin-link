@@ -6,7 +6,7 @@
 
 `dsh-plugin-link` 是 DeepSeek Harness（DSH）的 **Host 插件**，用 **TypeScript** 实现：把微信 iLink 与 QQ 官方机器人接入本地 DSH，让用户不在电脑前也能用聊天软件与本机 Agent 对话。渠道适配器只做协议归一化，Agent 仍是 DSH 自己的会话。
 
-**当前阶段：v0.5.0。** 由 `dsh-plugin-claw` 更名为 `dsh-plugin-link`，默认状态目录同步改名并自动迁移旧目录。已实现：配置归一化、权限与配对、首次管理员引导、peer→Session 映射、prompt 投递、回合收集、分片发送、审批/提问转发、微信 iLink 扫码与长轮询、QQ 官方 Bot WebSocket 与 REST 发送、主动推送（`link_push`）、本机会话（含子代理批次）的自动进度/完成通知，以及**侧边栏 Link 面板**（双渠道指示灯、按渠道分页、微信二维码预览/重置、QQ AppID 配置）。插件默认自动创建 `<DSH_HOME>/link` 的 Link 工作区，把新建会话归入该分组；真实微信往返已验证（2026-12-07，手机 ↔ DSH ↔ 手机三轮）；QQ 官方 AppID 联调仍待实测；改动目录结构或命令时必须同步更新本文件。
+**当前阶段：v0.5.0。** 由 `dsh-plugin-claw` 更名为 `dsh-plugin-link`，默认状态目录同步改名并自动迁移旧目录。已实现：配置归一化、权限与配对、首次管理员引导、peer→Session 映射、prompt 投递、回合收集、分片发送、审批/提问转发、微信 iLink 扫码与长轮询、QQ 官方 Bot WebSocket 与 REST 发送、主动推送（`link_push`）、本机会话（含子代理批次）的自动进度/完成通知，以及**侧边栏 Link 面板**（双渠道指示灯、按渠道分页、微信二维码预览/重置、QQ AppID 配置、通知设置页）。插件默认自动创建 `<DSH_HOME>/link` 的 Link 工作区，把新建会话归入该分组；真实微信往返已验证（2026-12-07，手机 ↔ DSH ↔ 手机三轮）；QQ 官方 AppID 联调仍待实测；改动目录结构或命令时必须同步更新本文件。
 
 ## 2. 硬性约束（不可协商）
 
@@ -58,7 +58,7 @@ src/
   channels/
     weixin.ts         # 微信 iLink 适配器
     qq-official.ts    # QQ 官方 Bot 适配器
-test/                 # node:test（TS），52 项
+test/                 # node:test（TS），55 项
 dist/                 # tsc 产物（本地构建，git 忽略；DSH 加载它）
 ```
 
@@ -81,7 +81,7 @@ DSH 升级后必须重新核对，内部 API 不保证跨版本稳定：
 | 创建 / 恢复会话 | `ctx.sessionController.create()`、`resolveAgent(sessionId)` |
 | 投递用户消息 | `ctx.sessionController.prompt(request, signal)`（内部走 `agent.followup`） |
 | 观察本轮 | `ctx.on('session/event', ...)`、`agent/status`、`agent.whenIdle()`；事件的 `session.header.origin === 'subagent'` / `delegationDepth > 0` 可识别子代理，自动通知按批次聚合 |
-| 自动通知 | 非聊天来源会话的 `tool/call` / `turn/end` 经 `link_push` 的逻辑推到 `notify.channels` 里每个渠道的唯一已授权私聊对象；子代理按批次聚合（首个开始、整批完成），父会话进度带运行中数量；`/status.notify` 暴露 channels/sent/lastAt/lastError/activeSubagents |
+| 自动通知 | 非聊天来源会话的 `tool/call` / `turn/end` 经 `link_push` 的逻辑推到 `notify.channels` 里每个渠道的唯一已授权私聊对象；子代理按批次聚合（首个开始、整批完成），父会话进度带运行中数量；`/status.notify` 暴露 channels/sent/lastAt/lastError/activeSubagents；面板「通知」页通过 `POST /api/dsh-plugin-link/notify/config` 统一保存 enabled/channels/progress/completion/subagents/minIntervalMs，落到 state.json |
 | 审批 | `ctx.on('approval/request', ...)` waterfall answerer |
 | 结构化提问 | `ctx.on('user-questions/request', ...)` |
 | 审批/提问取会话 | 请求里用 `agent.id`（兼容旧 `agent.session.id`）；answerer 必须 `{ global: true, prepend: true }` 注册，否则桌面客户端的转发 answerer 先 claim，聊天侧永远收不到 |
@@ -121,7 +121,7 @@ node node_modules/typescript/bin/tsc -p tsconfig.client.json
 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit
 node node_modules/typescript/bin/tsc -p tsconfig.client.json --noEmit
 
-# 测试：先编译 src+test 到 build/，再跑 node:test（52 项）
+# 测试：先编译 src+test 到 build/，再跑 node:test（55 项）
 node node_modules/typescript/bin/tsc -p tsconfig.test.json
 node --test build/test/*.test.js
 ```

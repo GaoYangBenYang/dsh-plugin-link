@@ -7,7 +7,7 @@
 
 import fs from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { ChannelAdapter, LinkConfig, DshContext } from './types.js'
+import type { ChannelAdapter, ChannelName, LinkConfig, DshContext, NotifySettings } from './types.js'
 import type { Security } from './security.js'
 import type { Store } from './store.js'
 import { shortId } from './render.js'
@@ -16,6 +16,7 @@ export const STATUS_PATH = '/api/dsh-plugin-link/status'
 export const QR_PATH = '/api/dsh-plugin-link/wechat-qr.svg'
 export const WEIXIN_RESET_PATH = '/api/dsh-plugin-link/weixin/reset'
 export const QQ_CONFIG_PATH = '/api/dsh-plugin-link/qq/config'
+export const NOTIFY_CONFIG_PATH = '/api/dsh-plugin-link/notify/config'
 
 const MAX_BODY_BYTES = 16 * 1024
 
@@ -67,6 +68,10 @@ export interface StatusReport {
   notify: {
     enabled: boolean
     channels: string[]
+    progress: boolean
+    completion: boolean
+    subagents: boolean
+    minIntervalMs: number
     sent: number
     lastAt: number | null
     lastError: string | null
@@ -91,6 +96,8 @@ export interface StatusHooks {
   resetWeixin: () => Promise<{ ok: boolean; error?: string }>
   /** 保存 QQ AppID/AppSecret 并热重启 QQ 适配器。 */
   saveQq: (input: { appId: string; clientSecret: string }) => Promise<{ ok: boolean; error?: string }>
+  /** 保存通知设置并立即生效；返回保存后的通知配置。 */
+  saveNotify: (settings: NotifySettings) => Promise<{ ok: boolean; error?: string; notify?: StatusReport['notify'] }>
 }
 
 /** 汇总为面板需要的只读状态；不包含 token / AppSecret / 消息正文。 */
@@ -154,6 +161,10 @@ export function buildStatusReport(input: StatusInput): StatusReport {
     notify: {
       enabled: config.notify.enabled,
       channels: [...config.notify.channels],
+      progress: config.notify.progress,
+      completion: config.notify.completion,
+      subagents: config.notify.subagents,
+      minIntervalMs: config.notify.minIntervalMs,
       sent: notifyStats?.sent ?? 0,
       lastAt: notifyStats !== undefined && notifyStats.lastAt > 0 ? notifyStats.lastAt : null,
       lastError: notifyStats?.lastError ?? null,
@@ -294,6 +305,46 @@ export function registerStatusRoutes(ctx: DshContext, input: StatusInput, hooks:
       if (appId === '') return sendJson(res, 400, { ok: false, error: 'appId-required' })
       try {
         const result = await hooks.saveQq({ appId, clientSecret })
+        sendJson(res, result.ok ? 200 : 500, result)
+      } catch (error) {
+        sendJson(res, 500, { ok: false, error: (error as Error).message })
+      }
+    })
+
+    install(NOTIFY_CONFIG_PATH, async (req, res) => {
+      const refused = screenWrite(req)
+      if (refused !== undefined) return sendJson(res, refusalStatus(refused), { ok: false, error: refused })
+      let body: any
+      try {
+        body = await readJson(req)
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: (error as Error).message })
+      }
+      if (body === null || typeof body !== 'object') return sendJson(res, 400, { ok: false, error: 'invalid-body' })
+      const patch: NotifySettings = {}
+      for (const key of ['enabled', 'progress', 'completion', 'subagents'] as const) {
+        if (body[key] === undefined) continue
+        if (typeof body[key] !== 'boolean') return sendJson(res, 400, { ok: false, error: `invalid-${key}` })
+        patch[key] = body[key]
+      }
+      if (body.channels !== undefined) {
+        if (!Array.isArray(body.channels)) return sendJson(res, 400, { ok: false, error: 'invalid-channels' })
+        const channels: ChannelName[] = body.channels.filter((item: unknown): item is ChannelName => item === 'weixin' || item === 'qq')
+        if (channels.length === 0 || channels.length !== body.channels.length) {
+          return sendJson(res, 400, { ok: false, error: 'invalid-channels' })
+        }
+        patch.channels = [...new Set(channels)]
+      }
+      if (body.minIntervalMs !== undefined) {
+        const value = Number(body.minIntervalMs)
+        if (!Number.isInteger(value) || value < 5000 || value > 600_000) {
+          return sendJson(res, 400, { ok: false, error: 'invalid-min-interval' })
+        }
+        patch.minIntervalMs = value
+      }
+      if (Object.keys(patch).length === 0) return sendJson(res, 400, { ok: false, error: 'empty-settings' })
+      try {
+        const result = await hooks.saveNotify(patch)
         sendJson(res, result.ok ? 200 : 500, result)
       } catch (error) {
         sendJson(res, 500, { ok: false, error: (error as Error).message })

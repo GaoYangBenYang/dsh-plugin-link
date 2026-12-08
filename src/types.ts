@@ -340,9 +340,20 @@ export interface SecurityState {
   pairings: Record<string, PairingRecord>
 }
 
+export interface NotifySettings {
+  enabled?: boolean
+  channels?: ChannelName[]
+  progress?: boolean
+  completion?: boolean
+  subagents?: boolean
+  minIntervalMs?: number
+}
+
 export interface StoreState {
   version: number
   peers: Record<string, PeerRecord>
   bots: Record<string, BotRecord>
   security: SecurityState
+  /** 面板保存的通知设置；只覆盖显式保存过的字段。 */
+  notify?: NotifySettings
 }

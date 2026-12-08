@@ -1,11 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeConfig } from '../src/config.js'
-import { applyStoredOverrides } from '../src/runtime-config.js'
+import { applyStoredOverrides, applyStoredNotify } from '../src/runtime-config.js'
 import type { Store } from '../src/store.js'
 
 function storeWith(bot: any): Store {
   return { bot: () => bot } as unknown as Store
+}
+
+function notifyStore(settings: any): Store {
+  return { notifySettings: () => settings } as unknown as Store
 }
 
 test('状态文件里的 QQ 配置覆盖 patch', () => {
@@ -29,4 +33,29 @@ test('空字段不覆盖已有值', () => {
   applyStoredOverrides(config, storeWith({ appId: '', clientSecret: '' }))
   assert.equal(config.qq.appId, 'patch-app')
   assert.equal(config.qq.clientSecret, 'patch-secret')
+})
+
+test('状态文件里的通知设置覆盖 patch 并把间隔夹在允许范围内', () => {
+  const config = normalizeConfig({ notify: { enabled: false, channels: ['weixin'] } })
+  applyStoredNotify(config, notifyStore({
+    enabled: true,
+    channels: ['qq', 'qq'],
+    progress: false,
+    completion: false,
+    subagents: false,
+    minIntervalMs: 1000,
+  }))
+  assert.equal(config.notify.enabled, true)
+  assert.deepEqual(config.notify.channels, ['qq'])
+  assert.equal(config.notify.progress, false)
+  assert.equal(config.notify.completion, false)
+  assert.equal(config.notify.subagents, false)
+  assert.equal(config.notify.minIntervalMs, 5000)
+})
+
+test('没有保存过通知设置时不覆盖 patch', () => {
+  const config = normalizeConfig({ notify: { enabled: true, channels: ['weixin', 'qq'], subagents: true } })
+  applyStoredNotify(config, notifyStore(undefined))
+  assert.deepEqual(config.notify.channels, ['weixin', 'qq'])
+  assert.equal(config.notify.subagents, true)
 })

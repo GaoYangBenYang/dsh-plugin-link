@@ -34,6 +34,23 @@ test('markSeen 在窗口内拒绝重复消息', () => {
   fs.rmSync(path.dirname(file), { recursive: true, force: true })
 })
 
+test('通知设置跨实例恢复', () => {
+  const file = temporaryFile()
+  const store = new Store(file, () => {})
+  store.setNotifySettings({ enabled: true, channels: ['weixin', 'qq'], subagents: false, minIntervalMs: 120000 })
+  store.close()
+
+  const restored = new Store(file, () => {})
+  assert.deepEqual(restored.notifySettings(), {
+    enabled: true,
+    channels: ['weixin', 'qq'],
+    subagents: false,
+    minIntervalMs: 120000,
+  })
+  restored.close()
+  fs.rmSync(path.dirname(file), { recursive: true, force: true })
+})
+
 test('损坏的状态文件回退为空状态', () => {
   const file = temporaryFile()
   fs.writeFileSync(file, '{not json', 'utf8')

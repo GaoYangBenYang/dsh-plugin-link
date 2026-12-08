@@ -7,7 +7,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import type { BotRecord, ChannelName, PeerRecord, SecurityState, StoreState } from './types.js'
+import type { BotRecord, ChannelName, NotifySettings, PeerRecord, SecurityState, StoreState } from './types.js'
 
 const STATE_VERSION = 1
 
@@ -41,6 +41,9 @@ export class Store {
           peers: parsed.peers ?? {},
           bots: parsed.bots ?? {},
           security: { ...emptySecurity(), ...(parsed.security ?? {}) },
+          ...(parsed.notify !== undefined && parsed.notify !== null && typeof parsed.notify === 'object'
+            ? { notify: parsed.notify }
+            : {}),
         }
       }
     } catch (error) {
@@ -104,6 +107,17 @@ export class Store {
     this.state.bots[name] = { ...(this.state.bots[name] ?? {}), ...patch }
     this.flush()
     return this.state.bots[name]
+  }
+
+  notifySettings(): NotifySettings | undefined {
+    return this.state.notify
+  }
+
+  /** 只覆盖显式传入的字段，未保存的项继续用配置缺省值。 */
+  setNotifySettings(patch: NotifySettings): NotifySettings {
+    this.state.notify = { ...(this.state.notify ?? {}), ...patch }
+    this.flush()
+    return this.state.notify
   }
 
   security(): SecurityState {

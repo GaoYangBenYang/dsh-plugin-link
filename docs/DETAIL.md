@@ -33,6 +33,7 @@
 `notify` 开启后（代码默认关闭；本仓库 `cordis.patch.yml` 已设 `enabled: true, channels: [weixin, qq]`），Bridge 监听 `session/event`：
 
 - `notify.channels` 可以同时填 `weixin`、`qq`：同一条通知会依次发到每个渠道，各渠道独立解析目标、独立计成功/失败；旧的单值 `channel` 仍兼容。
+- 侧边栏 **Link 面板 → 通知页**提供统一设置表：总开关、渠道、工具进度、完成通知、子代理通知、进度间隔。保存走 `POST /api/dsh-plugin-link/notify/config`（回环 + 同源 JSON），写入 `<DSH_HOME>/dsh-plugin-link/state.json` 并立即生效；重启时由 `applyStoredNotify` 覆盖 patch 缺省值。
 
 - 只处理**非聊天来源**会话（`sessionIndex` 里没有的）；聊天来源会话本来就会把进度和回复发回聊天，不再重复通知。
 - 子代理（`session.header.origin === 'subagent'` / `delegationDepth > 0`）不逐个子代理推送：同一父会话的一批子代理只在第一个 `subagent/descriptor` 时推「🤖 子代理开始」，整批 `turn/end` 后推「✅ 子代理全部完成（累计 N 个）」；父会话进度带「子代理 N 个运行中」，完成摘要带「含 N 个子代理」。`notify.subagents` 可整体关闭。
@@ -138,6 +139,7 @@
 - 已通过：自动完成通知（2026-12-08）：定时触发的一次性会话跑完一轮后，微信收到完成摘要；`/status` 的 `notify.sent` 同步递增。
 - 已通过：子代理批次通知（2026-12-08）——先让目标发一条消息刷新 `context_token`，随后收到「🤖 子代理开始」与「✅ 子代理全部完成（累计 1 个）」两条。
 - 已通过：微信 + QQ 双渠道通知（2026-12-08）——`channels: [weixin, qq]` 时同一个子代理批次在两个渠道各收到开始/全部完成两条（`notify.sent` 一次批次 +4）。
+- 已通过：通知设置接口（2026-12-08）——`POST /notify/config` 切换 `subagents` 后 `/status` 立即变化，`state.json` 持久化；面板「通知」页已在 GUI 确认表格与保存正常。
 - 待真机确认：审批/提问的 answerer 改为 `prepend + global` 注册，先于桌面客户端的转发 answerer——此前桌面先 claim，微信/QQ 收不到提示；改动后尚未由用户实测通过。审批回复现接受允许/同意/批准并容忍标点，无关消息会提示而不是误判为拒绝。
 - 未验证：面板重置二维码/保存 QQ 配置后的真实链路（会改动登录态与凭据，留给用户操作）；长回答（超过单条上限）真实分片后能否完整到达手机；扫码遇 `need_verifycode` 的交互；QQ 官方 Bot 的真实 Token 换取、WebSocket 握手与收发。
 
