@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { charLength, progressLine, splitText, stripMarkdown } from '../src/render.js'
+import { charLength, plainSummary, progressDetail, progressLine, splitText, stripMarkdown } from '../src/render.js'
 
 test('splitText 每段都不超过上限且不丢内容', () => {
   const text = `${'A'.repeat(50)}\n\n${'B'.repeat(50)}\n\n${'C'.repeat(50)}`
@@ -34,4 +34,26 @@ test('progressLine 把常见工具映射成中文', () => {
   assert.equal(progressLine('read'), '正在读取文件')
   assert.equal(progressLine('bash'), '正在执行命令')
   assert.equal(progressLine('some_tool'), '正在执行 some_tool')
+})
+
+test('progressDetail 带上具体命令、文件与查询', () => {
+  assert.equal(progressDetail('bash', '{"command":"npm test"}'), '正在执行命令：npm test')
+  assert.equal(progressDetail('read', '{"path":"src/bridge.ts"}'), '正在读取文件：src/bridge.ts')
+  assert.equal(progressDetail('grep', '{"pattern":"context_token"}'), '正在搜索内容：context_token')
+  assert.equal(progressDetail('bash', '{"command":"curl -H \\"Authorization: Bearer abcdefgh\\""}'), '正在执行命令：curl -H "Authorization: ***"')
+  assert.equal(progressDetail('bash', 'not-json'), '正在执行命令')
+})
+
+test('plainSummary 把 Markdown 表格转成可读行，不留下分隔线', () => {
+  const input = '结果：\n| 项 | 结果 |\n|---|---|\n| 井头 | 15 口井 |\n| 套管 | 已导入 |'
+  const output = plainSummary(input, 400)
+  assert.ok(output.includes('项：井头；结果：15 口井'), output)
+  assert.ok(output.includes('项：套管；结果：已导入'), output)
+  assert.ok(!output.includes('|---'), output)
+})
+
+test('plainSummary 在句末截断并加省略号', () => {
+  const output = plainSummary(`${'甲'.repeat(400)}。尾部`, 120)
+  assert.ok(charLength(output) <= 121)
+  assert.ok(output.endsWith('…'))
 })

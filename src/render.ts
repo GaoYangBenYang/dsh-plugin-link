@@ -2,9 +2,13 @@
  * 出站文本的清洗与分片。聊天平台按纯文本展示，长回答必须分片。
  */
 
-/** 去掉常见的 Markdown 记号，保留代码内容与可读结构。 */
+/**
+ * 去掉常见的 Markdown 记号，保留代码内容与可读结构。
+ * 表格转成「列名：值；列名：值」的行，聊天里比原始 `|` 表格可读。
+ */
 export function stripMarkdown(input: string): string {
   let text = String(input ?? '')
+  text = convertMarkdownTables(text)
   text = text.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code: string) => code.trimEnd())
   text = text.replace(/~~~[^\n]*\n([\s\S]*?)~~~/g, (_, code: string) => code.trimEnd())
   text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_match, alt: string, url: string) => `[图片${alt ? `: ${alt}` : ''}] ${url}`)
@@ -17,6 +21,118 @@ export function stripMarkdown(input: string): string {
   text = text.replace(/`([^`\n]+)`/g, '$1')
   text = text.replace(/\n{3,}/g, '\n\n')
   return text.trim()
+}
+
+function splitTableRow(line: string): string[] {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
+}
+
+function isTableSeparator(cells: string[]): boolean {
+  return cells.length > 0 && cells.every(cell => /^:?-{3,}:?$/.test(cell))
+}
+
+function convertMarkdownTables(input: string): string {
+  const lines = input.split('\n')
+  const output: string[] = []
+  let index = 0
+  while (index < lines.length) {
+    if (!/^\s*\|.*\|\s*$/.test(lines[index])) {
+      output.push(lines[index])
+      index += 1
+      continue
+    }
+    const block: string[] = []
+    while (index < lines.length && /^\s*\|.*\|\s*$/.test(lines[index])) {
+      block.push(lines[index])
+      index += 1
+    }
+    const rows = block.map(splitTableRow).filter(cells => !isTableSeparator(cells))
+    if (rows.length === 0) continue
+    if (rows.length === 1) {
+      output.push(rows[0].join(' | '))
+      continue
+    }
+    const header = rows[0]
+    for (const cells of rows.slice(1)) {
+      const parts = cells
+        .map((cell, column) => (header[column] === undefined || header[column] === '' ? cell : `${header[column]}：${cell}`))
+        .filter(part => part !== '')
+      if (parts.length > 0) output.push(parts.join('；'))
+    }
+  }
+  return output.join('\n')
+}
+
+/** 通知摘要：表格转行、压掉多余空白，并在句末/行末截断，避免切在半行表格里。 */
+export function plainSummary(input: string, maxChars = 400): string {
+  const text = stripMarkdown(String(input ?? ''))
+    .replace(/\r/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  if (text === '') return ''
+  if (charLength(text) <= maxChars) return text
+  const sliced = takeCodePoints(text, maxChars)
+  let cut = Math.max(sliced.lastIndexOf('\n'), sliced.lastIndexOf('。'), sliced.lastIndexOf('；'), sliced.lastIndexOf('. '))
+  if (cut < maxChars * 0.5) cut = maxChars
+  return `${sliced.slice(0, cut).trimEnd()}…`
+}
+
+function parseToolArguments(raw: string): Record<string, unknown> | undefined {
+  const text = String(raw ?? '').trim()
+  if (text === '') return undefined
+  try {
+    const parsed = JSON.parse(text) as unknown
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function firstString(args: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = args[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  return undefined
+}
+
+function clipDetail(value: string, max = 80): string {
+  const clean = String(value ?? '').replace(/\s+/g, ' ').trim()
+  return charLength(clean) <= max ? clean : `${takeCodePoints(clean, max)}…`
+}
+
+function sanitizeDetail(value: string): string {
+  return String(value ?? '')
+    .replace(/\bAuthorization\s*:\s*Bearer\s+[^\s"]+/gi, 'Authorization: ***')
+    .replace(/\bBearer\s+[^\s"]+/gi, 'Bearer ***')
+    .replace(/\b(token|secret|password|passwd|api[_-]?key)\b\s*[:=]\s*[^\s"]+/gi, '$1=***')
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,})/g, 'sk-***')
+}
+
+/** 进度提示带上具体命令/文件/查询，而不是只报工具类别。 */
+export function progressDetail(toolName: string, argumentsJson: string): string {
+  const name = String(toolName ?? '')
+  const base = progressLine(name)
+  const args = parseToolArguments(argumentsJson)
+  if (args === undefined) return base
+  const lower = name.toLowerCase()
+  const command = firstString(args, ['command', 'cmd', 'script', 'commandLine', 'command_line'])
+  const path = firstString(args, ['path', 'file_path', 'filePath', 'file', 'filename', 'target'])
+  const pattern = firstString(args, ['pattern', 'query', 'q', 'search', 'regex'])
+  const url = firstString(args, ['url', 'uri'])
+  const description = firstString(args, ['description', 'label', 'summary'])
+  let detail: string | undefined
+  if (/^(bash|pwsh|shell|terminal|exec)/i.test(lower)) detail = command
+  else if (/^(read|view|open|write|edit|apply_patch|create)/i.test(lower)) detail = path
+  else if (/^(grep|search|find)/i.test(lower)) detail = pattern
+  else if (/^(glob|list|ls)/i.test(lower)) detail = pattern ?? path
+  else if (/^(web_search|search_web)/i.test(lower)) detail = pattern
+  else if (/^(web_fetch|fetch)/i.test(lower)) detail = url
+  else if (/^(task|subagent|workflow)/i.test(lower)) detail = description
+  else detail = command ?? path ?? pattern ?? url
+  if (detail === undefined || detail.trim() === '') return base
+  return `${base}：${clipDetail(sanitizeDetail(detail))}`
 }
 
 function takeCodePoints(text: string, limit: number): string {

@@ -380,13 +380,14 @@ test('自动通知：本机会话的进度与完成会推到已授权 peer', asy
   const session = { id: 'session-local' }
 
   harness.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
-  harness.emit('session/event', session, { type: 'tool/call', data: { name: 'bash' } })
-  harness.emit('session/event', session, { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: '构建完成' }] } } })
+  harness.emit('session/event', session, { type: 'tool/call', data: { name: 'bash', arguments: '{"command":"npm test"}' } })
+  harness.emit('session/event', session, { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: '结果：\n| 项 | 结果 |\n|---|---|\n| 井头 | 15 口井 |' }] } } })
   harness.emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
 
   await waitFor(() => harness.sent.some(text => text.includes('已完成')))
-  assert.ok(harness.sent.some(text => text.includes('正在执行命令') && text.includes('会话')))
-  assert.ok(harness.sent.some(text => text.includes('已完成') && text.includes('构建完成')))
+  assert.ok(harness.sent.some(text => text.includes('未命名会话（') && text.includes('）正在执行命令：npm test')))
+  assert.ok(harness.sent.some(text => text.includes('已完成') && text.includes('项：井头；结果：15 口井')))
+  assert.ok(harness.sent.every(text => !text.includes('|---')))
 })
 
 test('自动通知：子代理按批次报开始/全部完成，父会话进度带运行中数量', async () => {

@@ -30,7 +30,7 @@ import type {
 } from './types.js'
 import type { Store } from './store.js'
 import type { Security } from './security.js'
-import { splitText, stripMarkdown, progressLine, formatDuration, shortId } from './render.js'
+import { splitText, stripMarkdown, progressDetail, formatDuration, shortId, plainSummary } from './render.js'
 
 const COMMANDS = ['/help', '/new', '/stop', '/status', '/approve'] as const
 
@@ -140,13 +140,6 @@ function matchesPeer(record: PeerRecord, query: string): boolean {
     if (query.length >= 4 && lower.startsWith(query)) return true
     return shortId(id, 6).toLowerCase() === query
   })
-}
-
-/** 把助手回复压成一行摘要，供完成通知使用。 */
-function snippet(text: string, max: number): string {
-  const clean = stripMarkdown(String(text ?? '')).replace(/\s+/g, ' ').trim()
-  if (clean === '') return ''
-  return clean.length <= max ? clean : `${clean.slice(0, max)}…`
 }
 
 export class Bridge {
@@ -605,7 +598,7 @@ export class Bridge {
         const now = Date.now()
         if (now - state.lastProgressAt < 8000) break
         state.lastProgressAt = now
-        void this.sendText(state, progressLine(String(event.data?.name ?? '')))
+        void this.sendText(state, progressDetail(String(event.data?.name ?? ''), String(event.data?.arguments ?? '')))
         break
       }
       case 'turn/end': {
@@ -693,7 +686,7 @@ export class Bridge {
       state.lastProgressAt = now
       const active = this.activeSubagents.get(session.id)?.size ?? 0
       const suffix = active > 0 ? ` · 子代理 ${active} 个运行中` : ''
-      void this.notify(`⏳ ${progressLine(name)} · 会话 ${this.notifyLabel(session, state)}${suffix}`)
+      void this.notify(`⏳ ${this.sessionDisplay(session, state)}${progressDetail(name, String(event.data?.arguments ?? ''))}${suffix}`)
       return
     }
     if (type === 'turn/end' && notify.completion) {
@@ -704,8 +697,8 @@ export class Bridge {
       const time = elapsed > 0 ? `（用时 ${formatDuration(elapsed)}）` : ''
       const total = this.parentSubagentTotals.get(session.id) ?? 0
       const extra = total > 0 ? `，含 ${total} 个子代理` : ''
-      const detail = snippet(state.lastText, 180)
-      void this.notify(`✅ 会话 ${this.notifyLabel(session, state)} 已完成${time}${extra}${detail === '' ? '' : `\n${detail}`}`)
+      const detail = plainSummary(state.lastText, 600)
+      void this.notify(`✅ ${this.sessionDisplay(session, state)}已完成${time}${extra}${detail === '' ? '' : `\n${detail}`}`)
       this.notifyStates.delete(session.id)
       this.parentSubagentTotals.delete(session.id)
     }
@@ -721,7 +714,7 @@ export class Bridge {
     this.activeSubagents.set(state.parentId, active)
     this.parentSubagentTotals.set(state.parentId, (this.parentSubagentTotals.get(state.parentId) ?? 0) + 1)
     // 同一批子代理只报一次开始，避免一次 fan-out 把微信低频额度打满。
-    if (first) void this.notify(`🤖 子代理开始：${this.notifyLabel(session, state)}（父 ${this.sessionLabel(state.parentId)}）`)
+    if (first) void this.notify(`🤖 子代理开始：${this.notifyLabel(session, state)}（${this.sessionTag(session)}）· 父 ${this.parentDisplay(state.parentId)}`)
   }
 
   private finishSubagent(session: SessionLike, state: SessionNotifyState, event: SessionEventLike): void {
@@ -738,7 +731,7 @@ export class Bridge {
     // 批次里最后一个结束才报完成，中间的子代理不单独发消息。
     if (batchDone && state.parentId !== undefined) {
       const total = this.parentSubagentTotals.get(state.parentId) ?? 0
-      void this.notify(`✅ 子代理全部完成（累计 ${total} 个）· 父 ${this.sessionLabel(state.parentId)}`)
+      void this.notify(`✅ 子代理全部完成（累计 ${total} 个）· ${this.parentDisplay(state.parentId)}`)
     }
     this.notifyStates.delete(session.id)
   }
@@ -746,18 +739,30 @@ export class Bridge {
   private notifyLabel(session: SessionLike, state: SessionNotifyState): string {
     const label = state.label ?? state.title ?? ''
     if (label !== '') return label.length > 24 ? `${label.slice(0, 24)}…` : label
-    return shortId(session.id, 6)
+    return '未命名子代理'
   }
 
-  /** 父会话/子代理的可读标识：聊天 peer 用用户名，否则用标题或短 id。 */
-  private sessionLabel(sessionId: string | undefined): string {
+  private sessionTag(session: SessionLike): string {
+    return shortId(session.id, 8)
+  }
+
+  /** 推送标题：会话名（会话 id），名优先用标题，没有标题时用「未命名会话」。 */
+  private sessionDisplay(session: SessionLike, state: SessionNotifyState): string {
+    const title = state.title ?? state.label ?? ''
+    const name = title === '' ? '未命名会话' : title.length > 24 ? `${title.slice(0, 24)}…` : title
+    return `${name}（${this.sessionTag(session)}）`
+  }
+
+  /** 父会话展示：聊天来源用对方用户名，否则用标题；都带短 id。 */
+  private parentDisplay(sessionId: string | undefined): string {
     if (sessionId === undefined) return '未知'
     const key = this.sessionIndex.get(sessionId)
     const chat = key === undefined ? undefined : this.states.get(key)
-    if (chat?.userName !== undefined && chat.userName !== '') return chat.userName
+    if (chat?.userName !== undefined && chat.userName !== '') return `${chat.userName}（${shortId(sessionId, 8)}）`
     const state = this.notifyStates.get(sessionId)
-    if (state !== undefined) return this.notifyLabel({ id: sessionId }, state)
-    return shortId(sessionId, 6)
+    const title = state?.title ?? ''
+    const name = title === '' ? '未命名会话' : title.length > 24 ? `${title.slice(0, 24)}…` : title
+    return `${name}（${shortId(sessionId, 8)}）`
   }
 
   /** 自动通知的发送计数，供 /status 展示。 */

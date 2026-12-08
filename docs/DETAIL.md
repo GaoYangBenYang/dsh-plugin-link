@@ -37,8 +37,8 @@
 
 - 只处理**非聊天来源**会话（`sessionIndex` 里没有的）；聊天来源会话本来就会把进度和回复发回聊天，不再重复通知。
 - 子代理（`session.header.origin === 'subagent'` / `delegationDepth > 0`）不逐个子代理推送：同一父会话的一批子代理只在第一个 `subagent/descriptor` 时推「🤖 子代理开始」，整批 `turn/end` 后推「✅ 子代理全部完成（累计 N 个）」；父会话进度带「子代理 N 个运行中」，完成摘要带「含 N 个子代理」。`notify.subagents` 可整体关闭。
-- `turn/start` 建状态，`assistant/message` 记录回复摘要，`tool/call` 按 `minIntervalMs` 节流推「⏳ … · 会话 …」。
-- `turn/end` 推「✅ 会话 … 已完成（用时 …）」+ 回复前 180 字；没有标题时用 session id 的短形式。
+- `turn/start` 建状态，`assistant/message` 记录回复摘要，`tool/call` 按 `minIntervalMs` 节流推「会话名（会话 id）正在…」；进度文案会带具体命令、文件路径、查询词等（从 `tool/call.arguments` 解析，截断 80 字并遮掉常见密钥）。会话名优先取 `session/title`，没有标题时显示「未命名会话」；会话 id 用 `shortId(id, 8)` 的短形式。
+- `turn/end` 推「✅ 会话名（会话 id）已完成（用时 …）」+ 回复摘要（最多 600 字；Markdown 表格转成「列名：值；列名：值」的行，避免聊天里出现乱掉的 `|---|`）。
 - 发送复用 `link_push` 的 peer 解析、分片与限流；失败只记一次日志，并写入 `/status` 的 `notify.lastError`，`notify.sent` / `lastAt` 可用于确认是否发出。
 
 ## 安装
