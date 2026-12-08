@@ -15,6 +15,7 @@
 - **QQ**：官方 Bot WebSocket + REST，支持私聊与群 @；需要 AppID / AppSecret。
 - **会话**：每个聊天对象映射一个持久 DSH 会话，重启后自动恢复；`/new` 换新，`/stop` 取消当前轮。
 - **分组**：默认自动创建 `<DSH_HOME>/link` 的 **Link** 工作区，新会话自动归入该分组（已有会话不迁移）。
+- **主动推送**：注册 Host 工具 `link_push`，任何本地会话都能把任务进度/提醒直接发到微信或 QQ，不依赖入站消息。
 - **交互**：工具审批与 `ask_user_question` 可转发到聊天作答，带超时、默认拒绝。
 - **权限**：owner / member / none，私聊白名单 + 配对码，首次使用引导管理员，群聊默认只服务白名单群。
 - **体验**：长回答分片、发送限流、平台重放去重、Markdown 清洗、图片入模。
@@ -61,6 +62,19 @@ npm run build   # 产出 dist/index.js 与 dist/client.js
 - 工作区归属由会话创建时记录的目录决定，**已有会话不能迁移**；要换组就在聊天里发 `/new`。
 - 空白会话默认不在侧边栏出行：`/new` 后发第一条消息（或在该会话里说话）才会显示。
 - 想换目录：设置 `cwd`（已注册为工作区的目录会自动复用）；不需要自动分组时设 `autoWorkspace: false`。
+
+## 主动推送
+
+插件注册了一个 Host 工具 `link_push`，任何本地 DSH 会话（包括定时任务触发的会话）都可以调用：
+
+```ts
+link_push({ channel: 'weixin', text: '构建完成：dist/ 已更新，用时 3 分 20 秒。' })
+// 可选 peer：该渠道有多个对象时，用 userId / peerId 或其唯一前缀指定
+```
+
+- **微信**：主动发送必须带目标会话最近一次入站消息的 `context_token`。插件会把它持久化在 `state.json`；对方很久没发消息或 token 失效时推送会失败，需要对方再发一条消息。iLink 私聊有低频限制。
+- **QQ**：没有回复上下文时按主动消息发送；受开放平台主动消息配额限制（额度以 q.qq.com 后台为准），超出会报错。
+- 推送复用渠道上限分片（`maxChars`）与 `perMinute` 限流；只发给已授权的私聊对象（owner / 白名单），**不支持群发**；微信未记录 `context_token` 时会直接拒绝而不是乱发。
 
 ## 配置
 
@@ -117,7 +131,7 @@ node node_modules/typescript/bin/tsc -p tsconfig.client.json
 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit
 node node_modules/typescript/bin/tsc -p tsconfig.client.json --noEmit
 
-# 测试：先编译 src + test 到 build/，再跑 node:test（当前 39 项）
+# 测试：先编译 src + test 到 build/，再跑 node:test（当前 47 项）
 node node_modules/typescript/bin/tsc -p tsconfig.test.json
 node --test build/test/*.test.js
 ```
@@ -135,15 +149,18 @@ node --test build/test/*.test.js
 
 ## 验证状态
 
-- 已通过：TypeScript strict 构建（Host + 浏览器半端）与 39 项单元测试。
+- 已通过：TypeScript strict 构建（Host + 浏览器半端）与 47 项单元测试。
 - 已通过：微信扫码、iLink 长轮询、真实收发往返（手机 → DSH → 手机）。
 - 已通过：Link 工作区自动创建，新会话以 `workspaceId` 创建并自动归组（机器侧）。
+- 已通过：`link_push` 主动推送（2026-12-08）——微信（`context_token` 持久化）与 QQ（主动消息）均由本地会话调用后确认收到。
 - 已修正、待真机确认：审批/提问转发优先级（此前桌面客户端先 claim，微信/QQ 收不到提示）。
 - 待验证：长回答分片到手机、扫码 `need_verifycode` 交互、QQ 官方 Bot 完整收发、面板重置二维码/保存 QQ 配置的真实链路。
 
 ## 已知限制
 
 - 微信 iLink 目前只有私聊；微信侧群聊能力不可用。
+- 微信主动推送依赖最近一次入站消息的 `context_token`；长期不互动或 token 失效后需要对方再发一条消息。
+- QQ 主动消息受开放平台配额限制，超出会失败。
 - 已有会话不能迁移到 Link 分组（归属由创建时目录决定）。
 - 空白会话在侧边栏默认不显示，要等第一条消息。
 - 私聊会话键目前是 `channel:account:dm`，不含用户 ID；QQ 多个 openid 私聊会共用同一个会话（待改）。

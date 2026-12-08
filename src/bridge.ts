@@ -20,7 +20,10 @@ import type {
   DshContext,
   InboundMessage,
   OutboundPeer,
+  PeerRecord,
   PeerRef,
+  PushRequest,
+  PushResult,
   SessionCreationTarget,
   SessionEventLike,
   SessionLike,
@@ -107,6 +110,22 @@ function agentSessionId(agent: AgentLike | undefined): string | undefined {
   return typeof legacy === 'string' && legacy !== '' ? legacy : undefined
 }
 
+/** 脱敏的 peer 标识，只用于回执与错误提示。 */
+function maskPeer(record: PeerRecord): string {
+  return shortId(record.userId ?? record.peerId ?? '', 6)
+}
+
+/** 推送目标匹配：完整 id、长度 ≥4 的唯一前缀，或脱敏形式。 */
+function matchesPeer(record: PeerRecord, query: string): boolean {
+  const ids = [record.userId, record.peerId].filter((id): id is string => typeof id === 'string' && id !== '')
+  return ids.some(id => {
+    const lower = id.toLowerCase()
+    if (lower === query) return true
+    if (query.length >= 4 && lower.startsWith(query)) return true
+    return shortId(id, 6).toLowerCase() === query
+  })
+}
+
 export class Bridge {
   private readonly adapters = new Map<ChannelName, ChannelAdapter>()
   private readonly states = new Map<string, PeerState>()
@@ -114,6 +133,8 @@ export class Bridge {
   private readonly interactions = new Map<string, Interaction>()
   private readonly disposers: Array<() => void> = []
   private readonly startedAt = Date.now()
+  /** 主动推送的限流时间戳，按 peer 键记录。 */
+  private readonly pushRate = new Map<string, number[]>()
   private disposed = false
 
   constructor(private readonly options: BridgeOptions) {}
@@ -210,6 +231,7 @@ export class Bridge {
 
   private stateOf(message: InboundMessage): PeerState {
     const key = this.keyOf(message)
+    const saved = this.store.peer(key)
     let state = this.states.get(key)
     if (state === undefined) {
       state = {
@@ -219,8 +241,8 @@ export class Bridge {
         peer: message.peer,
         userId: String(message.userId),
         userName: message.userName ?? '',
-        sessionId: this.store.peer(key)?.sessionId,
-        contextToken: undefined,
+        sessionId: saved?.sessionId,
+        contextToken: saved?.contextToken,
         replyTo: undefined,
         queue: [],
         draining: false,
@@ -236,7 +258,25 @@ export class Bridge {
     }
     if (message.contextToken !== undefined) state.contextToken = message.contextToken
     if (message.replyTo !== undefined) state.replyTo = message.replyTo
+    this.rememberPeer(state, message)
     return state
+  }
+
+  /** 把 peer 身份与微信 context_token 落盘，供重启后的主动推送使用。 */
+  private rememberPeer(state: PeerState, message: InboundMessage): void {
+    const saved = this.store.peer(state.key)
+    const patch: Partial<PeerRecord> = {
+      lastAt: Date.now(),
+      peerKind: message.peer.kind,
+      peerId: message.peer.id,
+      userId: String(message.userId),
+    }
+    if (message.userName !== '') patch.userName = message.userName
+    if (message.contextToken !== undefined && saved?.contextToken !== message.contextToken) {
+      patch.contextToken = message.contextToken
+      patch.contextTokenAt = Date.now()
+    }
+    this.store.setPeer(state.key, patch)
   }
 
   async handle(message: InboundMessage): Promise<void> {
@@ -279,6 +319,84 @@ export class Bridge {
 
     if (text === '' && message.images.length === 0) return
     this.enqueue(state, { ...message, text })
+  }
+
+  /**
+   * 主动推送：不依赖入站回合，直接发到已记录的 peer。
+   * 微信必须带上次入站消息的 context_token；QQ 无回复上下文时按主动消息发送。
+   */
+  async push(request: PushRequest): Promise<PushResult> {
+    if (this.disposed) throw new Error('Link 插件已停止')
+    const adapter = this.adapters.get(request.channel)
+    if (adapter === undefined) throw new Error(`${request.channel} 渠道未启用`)
+    const text = String(request.text ?? '').trim()
+    if (text === '') throw new Error('推送内容不能为空')
+    const target = this.resolvePushTarget(request.channel, request.peer)
+    const peer = this.outboundPeerForRecord(target.key, target.record)
+    if (request.channel === 'weixin' && peer.contextToken === undefined) {
+      throw new Error('微信主动推送需要 context_token：请先让对方在微信里给机器人发一条消息')
+    }
+    await this.waitForPushRate(target.key)
+    const chunks = splitText(text, adapter.capabilities.maxChars)
+    for (let index = 0; index < chunks.length; index += 1) {
+      if (index > 0) await new Promise(resolve => setTimeout(resolve, adapter.capabilities.sendIntervalMs))
+      await adapter.sendText(peer, chunks[index])
+    }
+    return { channel: request.channel, peer: maskPeer(target.record), chunks: chunks.length }
+  }
+
+  /** 在已记录的 peer 中定位推送目标；query 支持 userId / peerId 或其唯一前缀。 */
+  private resolvePushTarget(channel: ChannelName, query: string | undefined): { key: string; record: PeerRecord } {
+    // 只推私聊、且必须是已授权对象（owner/白名单），避免把本机信息发给陌生人或群。
+    const entries = this.store.peerEntries().filter(entry => {
+      if (!entry.key.startsWith(`${channel}:`)) return false
+      const kind = entry.record.peerKind ?? 'private'
+      const userId = entry.record.userId ?? ''
+      if (kind !== 'private' || userId === '') return false
+      return this.security.roleFor(channel, { kind, id: entry.record.peerId ?? '' }, userId).role !== 'none'
+    })
+    if (entries.length === 0) {
+      throw new Error(`没有可推送的已授权 ${channel} 对象：需要 owner/白名单对象先发一条消息（只支持私聊主动推送）`)
+    }
+    const wanted = String(query ?? '').trim().toLowerCase()
+    let matched = entries
+    if (wanted !== '') {
+      matched = entries.filter(entry => matchesPeer(entry.record, wanted))
+      if (matched.length === 0) {
+        throw new Error(`没有匹配的 ${channel} 对象；可用的有：${entries.map(entry => maskPeer(entry.record)).join('、')}`)
+      }
+    }
+    if (matched.length > 1) {
+      throw new Error(`${channel} 有多个对象，请用 peer 指定：${matched.map(entry => maskPeer(entry.record)).join('、')}`)
+    }
+    return matched[0]
+  }
+
+  private outboundPeerForRecord(key: string, record: PeerRecord): OutboundPeer {
+    const [channel, account = ''] = key.split(':')
+    const kind = record.peerKind ?? 'private'
+    const id = record.peerId ?? record.userId ?? ''
+    return {
+      channel: channel as ChannelName,
+      account,
+      kind,
+      id,
+      userId: record.userId ?? id,
+      ...(record.contextToken !== undefined ? { contextToken: record.contextToken } : {}),
+    }
+  }
+
+  private async waitForPushRate(key: string): Promise<void> {
+    const now = Date.now()
+    const times = (this.pushRate.get(key) ?? []).filter(time => now - time < 60_000)
+    if (times.length >= this.config.perMinute) {
+      const waitMs = 60_000 - (now - times[0]) + 50
+      this.log(`主动推送触发限流，等待 ${Math.round(waitMs / 1000)} 秒`)
+      await new Promise(resolve => setTimeout(resolve, waitMs))
+      times.length = 0
+    }
+    times.push(Date.now())
+    this.pushRate.set(key, times)
   }
 
   /** 陌生人处理：私聊可申请配对，群聊静默忽略。 */

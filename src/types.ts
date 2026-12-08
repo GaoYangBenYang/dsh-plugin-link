@@ -258,6 +258,29 @@ export interface PeerRecord {
   sessionId: string
   createdAt?: number
   lastAt?: number
+  /** 渠道内的 peer 身份，用于主动推送时定位对象。 */
+  peerKind?: PeerKind
+  peerId?: string
+  userId?: string
+  userName?: string
+  /** 微信 iLink 的会话上下文令牌；主动推送必须带上。 */
+  contextToken?: string
+  contextTokenAt?: number
+}
+
+/** 主动推送请求；不经过入站消息，直接发到已记录的 peer。 */
+export interface PushRequest {
+  channel: ChannelName
+  /** 目标 peer 的 userId / peerId（或前缀）；省略时要求该渠道只有一个候选。 */
+  peer?: string
+  text: string
+}
+
+export interface PushResult {
+  channel: ChannelName
+  /** 脱敏后的目标标识，便于日志与回执。 */
+  peer: string
+  chunks: number
 }
 
 export interface BotRecord {

@@ -13,6 +13,7 @@ import type {
   DshContext,
   InboundMessage,
   OutboundPeer,
+  PeerRecord,
   PromptRequest,
   SessionCreationTarget,
 } from '../src/types.js'
@@ -24,6 +25,7 @@ class FakeAdapter implements ChannelAdapter {
   readonly capabilities: AdapterCapabilities = { maxChars: 100, sendIntervalMs: 0, groups: true, images: true }
   handler: ((message: InboundMessage) => void | Promise<void>) | undefined
   readonly sent: string[] = []
+  readonly peersSent: OutboundPeer[] = []
 
   constructor(readonly channel: ChannelName) {}
 
@@ -33,7 +35,8 @@ class FakeAdapter implements ChannelAdapter {
 
   async start(): Promise<void> {}
   async stop(): Promise<void> {}
-  async sendText(_peer: OutboundPeer, text: string): Promise<void> {
+  async sendText(peer: OutboundPeer, text: string): Promise<void> {
+    this.peersSent.push(peer)
     this.sent.push(text)
   }
   async sendTyping(): Promise<void> {}
@@ -48,6 +51,8 @@ interface Harness {
   sent: string[]
   prompts: PromptRequest[]
   createdRequests: SessionCreationTarget[]
+  peers: Record<string, PeerRecord>
+  peersSent: OutboundPeer[]
   listeners: (type: string) => Array<(...args: any[]) => any>
   listenerOptions: (type: string) => Array<{ prepend?: boolean; global?: boolean }>
   emit: (type: string, ...args: any[]) => void
@@ -100,12 +105,15 @@ function createHarness({
   } as DshContext
 
   const securityState = { owners: {}, privateAllow: {}, groupAllow: {}, pairings: {} }
-  const peers: Record<string, { sessionId: string }> = {}
+  const peers: Record<string, PeerRecord> = {}
   const seen = new Set<string>()
   const store = {
     peer: (key: string) => peers[key],
-    setPeer(key: string, value: { sessionId: string }) { peers[key] = { ...(peers[key] ?? { sessionId: '' }), ...value } },
+    setPeer(key: string, value: Partial<PeerRecord>) {
+      peers[key] = { ...(peers[key] ?? { sessionId: '' }), ...value }
+    },
     removePeer(key: string) { delete peers[key] },
+    peerEntries: () => Object.entries(peers).map(([key, record]) => ({ key, record: { ...record } })),
     security: () => securityState,
     flush() {},
     markSeen(id: string) {
@@ -136,6 +144,8 @@ function createHarness({
     sent: adapter.sent,
     prompts,
     createdRequests,
+    peers,
+    peersSent: adapter.peersSent,
     listeners: type => listeners.get(type) ?? [],
     listenerOptions: type => listenerOptions.get(type) ?? [],
     emit: (type, ...args) => {
@@ -296,6 +306,44 @@ test('审批期间无关消息不会误判为拒绝', async () => {
 
   void harness.adapter.handler?.(inbound({ messageId: 'm-yes', text: '允许' }))
   assert.equal(await outcome, 'allowed-once')
+})
+
+test('入站消息把 peer 身份与 context_token 持久化', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  await harness.adapter.handler?.(inbound({ contextToken: 'ctx-1' }))
+  await waitFor(() => harness.prompts.length === 1)
+
+  const record = harness.peers['weixin:bot:dm']
+  assert.equal(record?.contextToken, 'ctx-1')
+  assert.equal(record?.userId, 'u1')
+  assert.equal(record?.peerKind, 'private')
+  assert.equal(record?.peerId, 'u1')
+})
+
+test('主动推送使用持久化的 context_token 发送，并按上限分片', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  await harness.adapter.handler?.(inbound({ contextToken: 'ctx-1' }))
+  await waitFor(() => harness.prompts.length === 1)
+
+  const result = await harness.bridge.push({ channel: 'weixin', text: '任务进度：50%' })
+  assert.deepEqual(result, { channel: 'weixin', peer: 'u1', chunks: 1 })
+  assert.deepEqual(harness.sent, ['任务进度：50%'])
+  assert.equal(harness.peersSent[0]?.contextToken, 'ctx-1')
+  assert.equal(harness.peersSent[0]?.id, 'u1')
+})
+
+test('微信没有 context_token 时拒绝主动推送', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  await harness.adapter.handler?.(inbound())
+  await waitFor(() => harness.prompts.length === 1)
+  await assert.rejects(harness.bridge.push({ channel: 'weixin', text: 'x' }), /context_token/)
+})
+
+test('主动推送不会发给未授权的陌生人', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] }, bootstrapOwner: false } } })
+  await harness.adapter.handler?.(inbound({ userId: 'stranger', peer: { kind: 'private', id: 'stranger' }, messageId: 'm-stranger' }))
+  await waitFor(() => harness.sent.some(text => text.includes('配对码')))
+  await assert.rejects(harness.bridge.push({ channel: 'weixin', text: 'x' }), /已授权/)
 })
 
 test('结构化提问转发到聊天，回复序号后返回答案', async () => {

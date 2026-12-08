@@ -6,7 +6,7 @@
  * 管理员，否则没有人能批准配对码。
  */
 
-import type { ChannelName, LinkConfig, InboundMessage, Role } from './types.js'
+import type { ChannelName, LinkConfig, InboundMessage, PeerRef, Role } from './types.js'
 import type { Store } from './store.js'
 
 type AllowKind = 'owners' | 'privateAllow' | 'groupAllow'
@@ -55,7 +55,11 @@ export class Security {
   }
 
   roleOf(message: InboundMessage): RoleDecision {
-    const { channel, peer, userId } = message
+    return this.roleFor(message.channel, message.peer, String(message.userId))
+  }
+
+  /** 与 roleOf 相同，但不依赖入站消息；供主动推送等 Host 侧判断使用。 */
+  roleFor(channel: ChannelName, peer: PeerRef, userId: string): RoleDecision {
     if (this.isOwner(channel, userId)) return { role: 'owner', reason: 'owner' }
 
     if (peer.kind === 'group') {

@@ -12,6 +12,7 @@ import { Bridge } from './bridge.js'
 import { applyStoredOverrides } from './runtime-config.js'
 import { LinkWorkspace } from './workspace.js'
 import type { WorkspaceRegistryLike } from './workspace.js'
+import { registerLinkPushTool } from './tool.js'
 import { WeixinAdapter } from './channels/weixin.js'
 import { QqOfficialAdapter } from './channels/qq-official.js'
 import { registerStatusRoutes } from './status-routes.js'
@@ -130,6 +131,8 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
   void linkWorkspace.resolveTarget()
     .then(() => linkWorkspace.attachExisting(store.peerSessionIds()))
     .catch(error => log(`Link 工作区准备失败：${(error as Error).message}`))
+  // 主动推送工具：任意本地会话都可调用，只向已记录且已授权的 peer 发送。
+  registerLinkPushTool(ctx, request => bridge.push(request), log)
 
   const adapters: ChannelAdapter[] = []
   if (config.weixin.enabled) adapters.push(new WeixinAdapter({ config, store, log, stateDir }))

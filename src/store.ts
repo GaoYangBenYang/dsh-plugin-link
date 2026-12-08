@@ -81,6 +81,11 @@ export class Store {
     return [...new Set(ids.filter(id => typeof id === 'string' && id !== ''))]
   }
 
+  /** 全部 peer 记录（副本），供主动推送定位目标。 */
+  peerEntries(): Array<{ key: string; record: PeerRecord }> {
+    return Object.entries(this.state.peers).map(([key, record]) => ({ key, record: { ...record } }))
+  }
+
   /**
    * 从磁盘重新读取某个 bot 记录。
    * 扫码可能由另一个插件实例完成；本实例的启动快照里没有新 token，

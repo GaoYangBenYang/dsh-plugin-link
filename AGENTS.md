@@ -6,7 +6,7 @@
 
 `dsh-plugin-link` 是 DeepSeek Harness（DSH）的 **Host 插件**，用 **TypeScript** 实现：把微信 iLink 与 QQ 官方机器人接入本地 DSH，让用户不在电脑前也能用聊天软件与本机 Agent 对话。渠道适配器只做协议归一化，Agent 仍是 DSH 自己的会话。
 
-**当前阶段：v0.5.0。** 由 `dsh-plugin-claw` 更名为 `dsh-plugin-link`，默认状态目录同步改名并自动迁移旧目录。已实现：配置归一化、权限与配对、首次管理员引导、peer→Session 映射、prompt 投递、回合收集、分片发送、审批/提问转发、微信 iLink 扫码与长轮询、QQ 官方 Bot WebSocket 与 REST 发送，以及**侧边栏 Link 面板**（双渠道指示灯、按渠道分页、微信二维码预览/重置、QQ AppID 配置）。插件默认自动创建 `<DSH_HOME>/link` 的 Link 工作区，把新建会话归入该分组；真实微信往返已验证（2026-12-07，手机 ↔ DSH ↔ 手机三轮）；QQ 官方 AppID 联调仍待实测；改动目录结构或命令时必须同步更新本文件。
+**当前阶段：v0.5.0。** 由 `dsh-plugin-claw` 更名为 `dsh-plugin-link`，默认状态目录同步改名并自动迁移旧目录。已实现：配置归一化、权限与配对、首次管理员引导、peer→Session 映射、prompt 投递、回合收集、分片发送、审批/提问转发、微信 iLink 扫码与长轮询、QQ 官方 Bot WebSocket 与 REST 发送、主动推送（`link_push`），以及**侧边栏 Link 面板**（双渠道指示灯、按渠道分页、微信二维码预览/重置、QQ AppID 配置）。插件默认自动创建 `<DSH_HOME>/link` 的 Link 工作区，把新建会话归入该分组；真实微信往返已验证（2026-12-07，手机 ↔ DSH ↔ 手机三轮）；QQ 官方 AppID 联调仍待实测；改动目录结构或命令时必须同步更新本文件。
 
 ## 2. 硬性约束（不可协商）
 
@@ -48,6 +48,7 @@ src/
   store.ts            # state.json：映射、凭据、白名单、去重
   security.ts         # owner/member/none、配对码、首次引导
   bridge.ts           # 路由、排队、回合收集、分片、审批/提问
+  tool.ts             # link_push：主动把进度/提醒推到已记录的微信/QQ peer
   workspace.ts        # 自动创建/复用 <DSH_HOME>/link 的 Link 工作区，决定新会话 cwd
   render.ts           # Markdown 清洗、分片、进度文案、脱敏
   media.ts            # 图片下载、魔数嗅探、AES key 解析
@@ -57,7 +58,7 @@ src/
   channels/
     weixin.ts         # 微信 iLink 适配器
     qq-official.ts    # QQ 官方 Bot 适配器
-test/                 # node:test（TS），39 项
+test/                 # node:test（TS），47 项
 dist/                 # tsc 产物（本地构建，git 忽略；DSH 加载它）
 ```
 
@@ -69,6 +70,7 @@ dist/                 # tsc 产物（本地构建，git 忽略；DSH 加载它�
 - 从旧版升级时默认目录自动迁移：`<DSH_HOME>/dsh-plugin-claw` → `dsh-plugin-link`；自定义 `stateDir` 不迁移。
 - 同一 Session 同时只允许一轮；后到消息进 DSH inbox 排队。
 - 新会话的 cwd 默认解析为 `<DSH_HOME>/link`（自动注册的 Link 工作区）；建会话时传 `workspaceId` 而不是 `cwd`，DSH 会设 cwd 并 `attachSession`，会话才会出现在侧边栏 Link 分组。启动时还会把已映射的 peer 会话补挂一次。`cwd` 显式配置时以它为准，且不自动建区；已有会话不能迁移。
+- peer 记录同时保存 `userId` / `peerId` / `peerKind` 与微信 `contextToken`（`contextTokenAt`），供 `link_push` 主动推送定位目标；token 只落状态文件，不打印、不进状态响应。
 
 ### 3.3 已核实的 DSH 集成点（Desktop 0.2.2-rc.5）
 
@@ -82,6 +84,7 @@ DSH 升级后必须重新核对，内部 API 不保证跨版本稳定：
 | 审批 | `ctx.on('approval/request', ...)` waterfall answerer |
 | 结构化提问 | `ctx.on('user-questions/request', ...)` |
 | 审批/提问取会话 | 请求里用 `agent.id`（兼容旧 `agent.session.id`）；answerer 必须 `{ global: true, prepend: true }` 注册，否则桌面客户端的转发 answerer 先 claim，聊天侧永远收不到 |
+| 注册工具 | `ctx.get('tools').register(definition)`；definition 需要 `parameters`（JSON Schema 子集）与 `output { schema, render }`，用 `ctx.effect` 绑定插件生命周期 |
 | 图片入模 | `prompt` 的 `PromptContentPart` 直接带 base64 `image` |
 | 凭据 / 状态 | `ctx.credentials`、`ctx.storageDomain` |
 
@@ -117,7 +120,7 @@ node node_modules/typescript/bin/tsc -p tsconfig.client.json
 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit
 node node_modules/typescript/bin/tsc -p tsconfig.client.json --noEmit
 
-# 测试：先编译 src+test 到 build/，再跑 node:test（39 项）
+# 测试：先编译 src+test 到 build/，再跑 node:test（47 项）
 node node_modules/typescript/bin/tsc -p tsconfig.test.json
 node --test build/test/*.test.js
 ```
