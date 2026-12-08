@@ -803,6 +803,14 @@ window.__ModuleLoader__.load({
 
       const children: any[] = [statusLine(view)]
 
+      const lastError = status?.notify?.lastError
+      if (typeof lastError === 'string' && lastError !== '') {
+        const weixinFailed = lastError.indexOf('weixin') >= 0
+        children.push(h('div', { key: 'last-error', className: 'dsh-link-note dsh-link-note--warn' }, weixinFailed
+          ? `最近一次推送失败：${lastError}。微信的 context_token 有效期约 24 小时，但每个 token 只有约 10 条发送额度；额度用完或过期后需要对方再发一条消息换新 token。也可以先调大进度间隔或关闭微信的工具进度。`
+          : `最近一次推送失败：${lastError}`))
+      }
+
       children.push(h('div', { key: 'table', className: 'dsh-link-table' }, [
         settingRow('enabled', '自动通知', '总开关；关闭后不再推送任何进度/完成/子代理消息', check(enabled, function () { setEnabled(!enabled) })),
         settingRow('channels', '推送渠道', '每个渠道独立解析目标；单渠道失败不影响另一个', [
@@ -858,6 +866,9 @@ window.__ModuleLoader__.load({
 
       if (selected.length === 0) {
         children.push(h('div', { key: 'nochannel', className: 'dsh-link-note dsh-link-note--warn' }, '至少选择一个推送渠道才能保存。'))
+      }
+      if (seconds < 120 && selected.indexOf('weixin') >= 0) {
+        children.push(h('div', { key: 'interval-warn', className: 'dsh-link-note dsh-link-note--warn' }, '微信 iLink 低频限制明显，30 秒的进度间隔容易触发限流；建议调到 2 分钟以上。'))
       }
       if (message !== null) {
         children.push(h('div', { key: 'msg', className: `dsh-link-note dsh-link-note--${message.tone}` }, message.text))
