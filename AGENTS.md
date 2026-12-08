@@ -57,7 +57,7 @@ src/
   channels/
     weixin.ts         # 微信 iLink 适配器
     qq-official.ts    # QQ 官方 Bot 适配器
-test/                 # node:test（TS），32 项
+test/                 # node:test（TS），39 项
 dist/                 # tsc 产物（本地构建，git 忽略；DSH 加载它）
 ```
 
@@ -68,7 +68,7 @@ dist/                 # tsc 产物（本地构建，git 忽略；DSH 加载它�
 - 映射持久化在 `<DSH_HOME>/dsh-plugin-link/state.json`。**这是对 `ctx.storageDomain` 的显式例外**：storageDomain 需要 schemastery/zod 依赖，与「零运行时依赖」冲突；写入走临时文件 + rename。
 - 从旧版升级时默认目录自动迁移：`<DSH_HOME>/dsh-plugin-claw` → `dsh-plugin-link`；自定义 `stateDir` 不迁移。
 - 同一 Session 同时只允许一轮；后到消息进 DSH inbox 排队。
-- 新会话的 cwd 默认解析为 `<DSH_HOME>/link`（自动注册的 Link 工作区），因此归入侧边栏 Link 分组；`cwd` 显式配置时以它为准，且不自动建区。工作区归属由创建时的 header cwd 决定，已有会话不能迁移。
+- 新会话的 cwd 默认解析为 `<DSH_HOME>/link`（自动注册的 Link 工作区）；建会话时传 `workspaceId` 而不是 `cwd`，DSH 会设 cwd 并 `attachSession`，会话才会出现在侧边栏 Link 分组。启动时还会把已映射的 peer 会话补挂一次。`cwd` 显式配置时以它为准，且不自动建区；已有会话不能迁移。
 
 ### 3.3 已核实的 DSH 集成点（Desktop 0.2.2-rc.5）
 
@@ -81,6 +81,7 @@ DSH 升级后必须重新核对，内部 API 不保证跨版本稳定：
 | 观察本轮 | `ctx.on('session/event', ...)`、`agent/status`、`agent.whenIdle()` |
 | 审批 | `ctx.on('approval/request', ...)` waterfall answerer |
 | 结构化提问 | `ctx.on('user-questions/request', ...)` |
+| 审批/提问取会话 | 请求里用 `agent.id`（兼容旧 `agent.session.id`）；answerer 必须 `{ global: true, prepend: true }` 注册，否则桌面客户端的转发 answerer 先 claim，聊天侧永远收不到 |
 | 图片入模 | `prompt` 的 `PromptContentPart` 直接带 base64 `image` |
 | 凭据 / 状态 | `ctx.credentials`、`ctx.storageDomain` |
 
@@ -116,7 +117,7 @@ node node_modules/typescript/bin/tsc -p tsconfig.client.json
 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit
 node node_modules/typescript/bin/tsc -p tsconfig.client.json --noEmit
 
-# 测试：先编译 src+test 到 build/，再跑 node:test（32 项）
+# 测试：先编译 src+test 到 build/，再跑 node:test（39 项）
 node node_modules/typescript/bin/tsc -p tsconfig.test.json
 node --test build/test/*.test.js
 ```
@@ -179,5 +180,6 @@ node --test build/test/*.test.js
 5. **`need_verifycode` 交互**：微信扫码要求配对数字时当前会中止，需要补输入通道。
 6. **`member` 工具白名单**：群内成员目前与 owner 工具面相同。
 7. **QQ 富媒体**：图片发送需要先上传换 `file_info`，当前只做文本。
+8. **审批/提问转发真机确认**：2026-12-08 改为 prepend+global 后尚未实测通过；若微信/QQ 仍收不到提示，给审批路径加状态埋点。
 
 未决问题：群内 `member` 的工具白名单具体包含哪些工具；是否需要按群设置独立工作目录。

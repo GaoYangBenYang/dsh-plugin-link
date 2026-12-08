@@ -1,25 +1,31 @@
 /**
  * 自动把插件新建的会话归入一个专用 Workspace（默认 <DSH_HOME>/link，标题 Link）。
  *
- * 侧边栏分组由会话创建时记录的 header cwd 决定：只要建会话时把 cwd 指向已注册的
- * Link 目录，新的微信/QQ 会话就会出现在 Link 分组里，聊天 Agent 也仍然只在
- * 这个专用目录里读写，不需要进入插件仓库。已有会话的 header 不可改，无法迁移。
+ * 侧边栏分组由会话的 Workspace 归属决定：DSH 的 `sessionController.create({ workspaceId })`
+ * 会把会话 cwd 设为工区路径并调用 `attachSession`，所以只要先解析出工区 id，新会话就会
+ * 出现在 Link 分组里。聊天 Agent 只在这个专用目录里读写，不进入插件仓库；已有会话的
+ * header cwd 不可改，无法迁移。
  */
 
 import fs from 'node:fs'
+import type { SessionCreationTarget } from './types.js'
 
 export interface WorkspaceEntityLike {
   readonly id: string
   readonly path: string
   readonly title: string
+  /** 把已有会话补挂到工区；cwd 不匹配时由 DSH 拒绝。 */
+  attachSession?(sessionId: string): Promise<void>
 }
 
 export interface WorkspaceRegistryLike {
   create(path: string, title?: string): Promise<WorkspaceEntityLike>
+  /** 只查不建；目录不存在时会 reject。 */
+  resolveByPath?(path: string): Promise<WorkspaceEntityLike | undefined>
 }
 
 export interface LinkWorkspaceOptions {
-  /** 显式 cwd；非空时以它为准，不自动建区。 */
+  /** 显式 cwd；非空时优先，自动模式不再建区。 */
   cwd: string
   /** autoWorkspace 配置。 */
   enabled: boolean
@@ -32,17 +38,57 @@ export interface LinkWorkspaceOptions {
 }
 
 export class LinkWorkspace {
-  private ready: Promise<string | undefined> | undefined
+  private ready: Promise<WorkspaceEntityLike | undefined> | undefined
   private warned = false
   private announced = false
 
   constructor(private readonly options: LinkWorkspaceOptions) {}
 
-  /** 返回新会话应使用的 cwd；undefined 表示跟随 DSH 默认目录。 */
-  async resolve(): Promise<string | undefined> {
-    if (this.options.cwd !== '') return this.options.cwd
+  /** 返回新会话的创建目标（工区或 cwd）；undefined 表示跟随 DSH 默认目录。 */
+  async resolveTarget(): Promise<SessionCreationTarget | undefined> {
+    if (this.options.cwd !== '') {
+      // 显式 cwd 如果本身是已注册工区，也走 workspaceId，让 DSH 自动挂接会话。
+      const registered = await this.registeredFor(this.options.cwd)
+      return registered === undefined ? { cwd: this.options.cwd } : { workspaceId: registered.id }
+    }
     if (!this.options.enabled) return undefined
 
+    const workspace = await this.ensureWorkspace()
+    return workspace === undefined ? undefined : { workspaceId: workspace.id }
+  }
+
+  private async registeredFor(directory: string): Promise<WorkspaceEntityLike | undefined> {
+    const registry = this.options.registry()
+    if (registry?.resolveByPath === undefined) return undefined
+    try {
+      return await registry.resolveByPath(directory)
+    } catch {
+      // 目录不存在或未注册：退回普通 cwd。
+      return undefined
+    }
+  }
+
+  /**
+   * 把已存在的会话补挂到工区（例如升级前建立的 peer 会话）。
+   * cwd 不匹配的旧会话会被 DSH 拒绝，这里按预期忽略。
+   */
+  async attachExisting(sessionIds: readonly string[]): Promise<void> {
+    if (sessionIds.length === 0) return
+    const workspace = this.options.cwd !== ''
+      ? await this.registeredFor(this.options.cwd)
+      : this.options.enabled ? await this.ensureWorkspace() : undefined
+    if (workspace?.attachSession === undefined) return
+    for (const sessionId of sessionIds) {
+      if (sessionId === '') continue
+      try {
+        await workspace.attachSession(sessionId)
+      } catch {
+        // 目录不匹配或会话不存在：留给用户 /new。
+      }
+    }
+  }
+
+  private async ensureWorkspace(): Promise<WorkspaceEntityLike | undefined> {
     const registry = this.options.registry()
     if (registry === undefined) {
       if (!this.warned) {
@@ -68,7 +114,7 @@ export class LinkWorkspace {
             this.announced = true
             this.options.log(`已准备 ${this.options.title} 工作区，新会话将归入该分组`)
           }
-          return workspace.path
+          return workspace
         })
         .catch((error: unknown) => {
           // 失败后清掉缓存，下一条消息再试。

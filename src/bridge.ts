@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   AdapterCapabilities,
+  AgentLike,
   ApprovalOutcome,
   ApprovalRequestLike,
   AskUserQuestionAnswer,
@@ -20,6 +21,7 @@ import type {
   InboundMessage,
   OutboundPeer,
   PeerRef,
+  SessionCreationTarget,
   SessionEventLike,
   SessionLike,
 } from './types.js'
@@ -77,8 +79,8 @@ export interface BridgeOptions {
   store: Store
   security: Security
   log: (message: string) => void
-  /** 解析新会话的 cwd；undefined 表示使用 DSH 默认目录。 */
-  resolveCwd?: () => Promise<string | undefined>
+  /** 解析新会话的创建目标（工区或 cwd）；undefined 表示使用 DSH 默认目录。 */
+  resolveSessionTarget?: () => Promise<SessionCreationTarget | undefined>
 }
 
 function parseCommand(text: string): ParsedCommand | undefined {
@@ -88,7 +90,21 @@ function parseCommand(text: string): ParsedCommand | undefined {
 }
 
 function isAllow(text: string): boolean {
-  return /^(允许|同意|可以|是|好|y|yes|ok|allow|1)$/i.test(String(text ?? '').trim())
+  const value = String(text ?? '').trim().replace(/[。.!！,，、\s]+$/u, '')
+  return /^(允许|同意|可以|批准|是|好|行|y|yes|ok|allow|1)$/i.test(value)
+}
+
+function isDeny(text: string): boolean {
+  const value = String(text ?? '').trim().replace(/[。.!！,，、\s]+$/u, '')
+  return /^(拒绝|不允许|不可以|不行|否|不|n|no|reject|deny|0)$/i.test(value)
+}
+
+/** 取事件里的 Session id；当前 DSH 用 `agent.id`，旧结构是 `agent.session.id`。 */
+function agentSessionId(agent: AgentLike | undefined): string | undefined {
+  if (agent === undefined) return undefined
+  if (typeof agent.id === 'string' && agent.id !== '') return agent.id
+  const legacy = agent.session?.id
+  return typeof legacy === 'string' && legacy !== '' ? legacy : undefined
 }
 
 export class Bridge {
@@ -125,8 +141,18 @@ export class Bridge {
   start(adapters: ChannelAdapter[]): void {
     this.disposed = false
     this.disposers.push(this.ctx.on('session/event', (session: SessionLike, event: SessionEventLike) => this.onSessionEvent(session, event)))
-    this.disposers.push(this.ctx.on('approval/request', (request: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>) => this.onApproval(request, next)))
-    this.disposers.push(this.ctx.on('user-questions/request', (request: AskUserQuestionRequestLike, next: () => Promise<AskUserQuestionAnswer>) => this.onQuestion(request, next)))
+    // 聊天侧必须先于桌面客户端的转发 answerer 拿到审批/提问，否则桌面先 claim，
+    // 微信/QQ 永远收不到提示（人不在电脑前就会一直卡到超时）。
+    this.disposers.push(this.ctx.on(
+      'approval/request',
+      (request: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>) => this.onApproval(request, next),
+      { global: true, prepend: true },
+    ))
+    this.disposers.push(this.ctx.on(
+      'user-questions/request',
+      (request: AskUserQuestionRequestLike, next: () => Promise<AskUserQuestionAnswer>) => this.onQuestion(request, next),
+      { global: true, prepend: true },
+    ))
 
     for (const adapter of adapters) this.attachAdapter(adapter)
     const enabled = [...this.adapters.keys()]
@@ -227,6 +253,11 @@ export class Bridge {
 
     const interaction = this.interactions.get(state.key)
     if (interaction !== undefined && role.role !== 'none') {
+      // 审批期间收到无关消息时不要误判成「拒绝」，先提示正确回复。
+      if (interaction.kind === 'approval' && !isAllow(text) && !isDeny(text)) {
+        await this.sendText(state, '审批还在等你：请回复「允许」或「拒绝」。')
+        return
+      }
       this.resolveInteraction(state.key, text)
       return
     }
@@ -293,18 +324,17 @@ export class Bridge {
       }
       this.log(`会话 ${shortId(state.sessionId)} 不可恢复（${found.error.code}），将新建`)
     }
-    let cwd: string | undefined
-    if (this.options.resolveCwd !== undefined) {
+    let target: SessionCreationTarget | undefined
+    if (this.options.resolveSessionTarget !== undefined) {
       try {
-        cwd = await this.options.resolveCwd()
+        target = await this.options.resolveSessionTarget()
       } catch (error) {
         this.log(`解析会话工作目录失败：${(error as Error).message}`)
       }
     } else if (this.config.cwd !== '') {
-      cwd = this.config.cwd
+      target = { cwd: this.config.cwd }
     }
-    const request: { cwd?: string } = cwd === undefined || cwd === '' ? {} : { cwd }
-    const created = await this.ctx.sessionController.create(request)
+    const created = await this.ctx.sessionController.create(target ?? {})
     state.sessionId = created.sessionId
     this.store.setPeer(state.key, { sessionId: created.sessionId, createdAt: Date.now() })
     this.sessionIndex.set(created.sessionId, state.key)
@@ -440,7 +470,7 @@ export class Bridge {
 
   private async onApproval(request: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome> {
     if (this.disposed) return next()
-    const key = this.sessionIndex.get(request.agent?.session?.id ?? '')
+    const key = this.sessionIndex.get(agentSessionId(request.agent) ?? '')
     if (key === undefined) return next()
     const state = this.states.get(key)
     if (state === undefined) return next()
@@ -464,7 +494,7 @@ export class Bridge {
 
   private async onQuestion(request: AskUserQuestionRequestLike, next: () => Promise<AskUserQuestionAnswer>): Promise<AskUserQuestionAnswer> {
     if (this.disposed) return next()
-    const key = this.sessionIndex.get(request.agent?.session?.id ?? '')
+    const key = this.sessionIndex.get(agentSessionId(request.agent) ?? '')
     if (key === undefined) return next()
     const state = this.states.get(key)
     if (state === undefined) return next()
@@ -580,7 +610,7 @@ export class Bridge {
         state.sessionId = undefined
         this.store.removePeer(state.key)
         await this.ensureSession(state)
-        await this.sendText(state, `已新建会话：${shortId(state.sessionId ?? '')}`)
+        await this.sendText(state, `已新建会话：${shortId(state.sessionId ?? '')}（空白会话要等第一条消息后才在侧边栏显示）。`)
         return
       }
       case '/stop': {

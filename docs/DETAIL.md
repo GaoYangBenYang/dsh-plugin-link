@@ -92,13 +92,15 @@
 
 ## 验证状态
 
-- 已通过：TypeScript strict 构建（Host + 浏览器半端）与 32 项单元测试（分片、权限与配对、引导管理员、假渠道回合、去重、审批转发、状态持久化、二维码生成、状态报告脱敏、运行时配置覆盖、Link 工作区解析）。
+- 已通过：TypeScript strict 构建（Host + 浏览器半端）与 39 项单元测试（分片、权限与配对、引导管理员、假渠道回合、去重、审批转发、状态持久化、二维码生成、状态报告脱敏、运行时配置覆盖、Link 工作区解析与会话补挂）。
 - 已通过：安装进 `desktop` profile 后插件行 `fiberPhase=active`；iLink `get_bot_qrcode` 真实返回并生成 SVG；未扫码时二维码过期后自动重新生成。
 - 已通过：`GET /status` 返回 200；`GET /wechat-qr.svg` 返回 SVG；`GET /weixin/reset` 返回 405、无 appId 的 `POST /qq/config` 返回 400、错误 Content-Type 返回 415；客户端在 `sidebar.footer.action` 槽位注册为 `dsh-plugin-link`（active）。
 - 已通过：更名后旧状态目录自动迁移为 `dsh-plugin-link`，登录态、会话数与管理员保留；`/api/dsh-plugin-link/*` 返回 200，旧 `/api/dsh-plugin-claw/*` 已注销。
 - 已通过：2026-12-07 微信真实往返三轮（17:09「你可以处理日常工作吗」、17:21「你好」、17:23「我要下班了」）：手机 → iLink 长轮询 → DSH 单轮 → 回复回到手机；17:21 那轮用户确认手机收到回复。
 - 已增强：`get_updates_buf` 按协议建议持久化到 `state.json`，重启后从上次游标继续；`/status` 的 `weixin` 段新增 `lastPollAt`、`pollCount`、`lastError`，用来区分「长轮询停摆」与「只是没人发消息」，响应仍不含 token。
 - 已通过：默认启动时自动创建 `<DSH_HOME>/link` 目录并在 `workspace.json` 注册标题为 `Link` 的工作区；`cwd` 非空时不自动建区；宿主缺少 `workspaceRegistry` 时回退默认目录。
+- 已通过（机器侧）：新会话改用 `workspaceId` 创建，DSH 自动设置 cwd 并 `attachSession`；启动时还会把已映射的 peer 会话补挂进 Link。2026-12-08 实测 Link 分组的 `sessionIds` 已包含新建会话。
+- 待真机确认：审批/提问的 answerer 改为 `prepend + global` 注册，先于桌面客户端的转发 answerer——此前桌面先 claim，微信/QQ 收不到提示；改动后尚未由用户实测通过。审批回复现接受允许/同意/批准并容忍标点，无关消息会提示而不是误判为拒绝。
 - 未验证：面板重置二维码/保存 QQ 配置后的真实链路（会改动登录态与凭据，留给用户操作）；长回答（超过单条上限）真实分片后能否完整到达手机；扫码遇 `need_verifycode` 的交互；QQ 官方 Bot 的真实 Token 换取、WebSocket 握手与收发。
 
 ## 已知限制
@@ -106,6 +108,7 @@
 - 微信 iLink 目前只有私聊；微信侧群聊能力标记为不可用。
 - 工作区归属由会话创建时记录的目录（Session header）决定，**已有会话无法迁移**；旧会话要进 Link 分组只能在聊天里发 `/new` 新建一个。
 - Link 工区默认开启：删除该分组后下次启动会重建；目录被删时每次建会话前会补建。不需要时把 `autoWorkspace` 设为 `false`。
+- 空白会话在侧边栏默认不显示（DSH 只显示有消息的会话）：`/new` 后插件已建好会话并归入 Link，但要等第一条消息或在该会话里发消息后才会出现行。
 - 2026-12-07 17:13 出现一次入站消息未到达适配器（手机显示已发送，映射与会话都没有记录）；重启适配器后恢复正常，原因未定位。`/status` 已带 `lastPollAt` / `pollCount`：复现时若两个值停更，说明长轮询停摆；若仍在推进，则要查 `to_user_id` 过滤与平台投递。
 - 私聊的会话映射键是 `channel:account:dm`，不含用户 ID。微信只有一个授权用户时无影响，但 QQ 多个 openid 私聊会共用同一个 DSH 会话，后续要改成按人映射并做旧键迁移。
 - 微信扫码遇到 `need_verifycode`（要求配对数字）时当前版本会中止并等待重新扫码。

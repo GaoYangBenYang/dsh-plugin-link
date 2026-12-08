@@ -7,12 +7,14 @@ import type {
   AdapterCapabilities,
   AdapterStatus,
   ApprovalOutcome,
+  AskUserQuestionAnswer,
   ChannelAdapter,
   ChannelName,
   DshContext,
   InboundMessage,
   OutboundPeer,
   PromptRequest,
+  SessionCreationTarget,
 } from '../src/types.js'
 import type { Store } from '../src/store.js'
 
@@ -45,28 +47,44 @@ interface Harness {
   adapter: FakeAdapter
   sent: string[]
   prompts: PromptRequest[]
+  createdRequests: SessionCreationTarget[]
   listeners: (type: string) => Array<(...args: any[]) => any>
+  listenerOptions: (type: string) => Array<{ prepend?: boolean; global?: boolean }>
   emit: (type: string, ...args: any[]) => void
 }
 
-function createHarness({ channel = 'weixin', config: overrides = {} }: { channel?: ChannelName; config?: Record<string, unknown> } = {}): Harness {
+function createHarness({
+  channel = 'weixin',
+  config: overrides = {},
+  resolveSessionTarget,
+}: {
+  channel?: ChannelName
+  config?: Record<string, unknown>
+  resolveSessionTarget?: () => Promise<SessionCreationTarget | undefined>
+} = {}): Harness {
   const listeners = new Map<string, Array<(...args: any[]) => any>>()
+  const listenerOptions = new Map<string, Array<{ prepend?: boolean; global?: boolean }>>()
   const prompts: PromptRequest[] = []
+  const createdRequests: SessionCreationTarget[] = []
   let created = 0
 
   const ctx = {
     logger: { info() {} },
-    on(type: string, listener: (...args: any[]) => any) {
+    on(type: string, listener: (...args: any[]) => any, options?: { prepend?: boolean; global?: boolean }) {
       const list = listeners.get(type) ?? []
       list.push(listener)
       listeners.set(type, list)
+      const optionsList = listenerOptions.get(type) ?? []
+      optionsList.push(options ?? {})
+      listenerOptions.set(type, optionsList)
       return () => {
         const index = list.indexOf(listener)
         if (index >= 0) list.splice(index, 1)
       }
     },
     sessionController: {
-      async create() {
+      async create(request: SessionCreationTarget) {
+        createdRequests.push(request)
         created += 1
         return { sessionId: `session-${created}` }
       },
@@ -101,7 +119,14 @@ function createHarness({ channel = 'weixin', config: overrides = {} }: { channel
   } as unknown as Store
 
   const config = normalizeConfig({ replyTimeoutMs: 5000, ...overrides })
-  const bridge = new Bridge({ ctx, config, store, security: new Security(config, store, () => {}), log: () => {} })
+  const bridge = new Bridge({
+    ctx,
+    config,
+    store,
+    security: new Security(config, store, () => {}),
+    log: () => {},
+    ...(resolveSessionTarget === undefined ? {} : { resolveSessionTarget }),
+  })
   const adapter = new FakeAdapter(channel)
   bridge.start([adapter])
 
@@ -110,7 +135,9 @@ function createHarness({ channel = 'weixin', config: overrides = {} }: { channel
     adapter,
     sent: adapter.sent,
     prompts,
+    createdRequests,
     listeners: type => listeners.get(type) ?? [],
+    listenerOptions: type => listenerOptions.get(type) ?? [],
     emit: (type, ...args) => {
       for (const listener of listeners.get(type) ?? []) listener(...args)
     },
@@ -214,7 +241,7 @@ test('审批请求转发到聊天，回复「允许」后返回 allowed-once', a
   void harness.adapter.handler?.(inbound())
   await waitFor(() => harness.prompts.length === 1)
 
-  const approval = { agent: { session: { id: 'session-1' } }, toolName: 'bash', reason: '需要执行命令' }
+  const approval = { agent: { id: 'session-1' }, toolName: 'bash', reason: '需要执行命令' }
   const listener = harness.listeners('approval/request')[0]
   assert.ok(listener)
   const outcome = listener(approval, () => Promise.resolve('unavailable')) as Promise<ApprovalOutcome>
@@ -222,4 +249,80 @@ test('审批请求转发到聊天，回复「允许」后返回 allowed-once', a
   await waitFor(() => harness.sent.some(text => text.includes('需要你的批准')))
   void harness.adapter.handler?.(inbound({ messageId: 'm-answer', text: '允许' }))
   assert.equal(await outcome, 'allowed-once')
+})
+
+test('审批/提问 answerer 注册在桌面转发之前（prepend + global）', () => {
+  const harness = createHarness()
+  const approval = harness.listenerOptions('approval/request')[0]
+  const question = harness.listenerOptions('user-questions/request')[0]
+  assert.equal(approval?.prepend, true)
+  assert.equal(approval?.global, true)
+  assert.equal(question?.prepend, true)
+  assert.equal(question?.global, true)
+})
+
+test('审批回复容忍「批准。」这类说法', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  void harness.adapter.handler?.(inbound())
+  await waitFor(() => harness.prompts.length === 1)
+
+  const listener = harness.listeners('approval/request')[0]
+  assert.ok(listener)
+  const outcome = listener(
+    { agent: { id: 'session-1' }, toolName: 'write', reason: '写工作区外的文件' },
+    () => Promise.resolve('unavailable'),
+  ) as Promise<ApprovalOutcome>
+
+  await waitFor(() => harness.sent.some(text => text.includes('需要你的批准')))
+  void harness.adapter.handler?.(inbound({ messageId: 'm-answer2', text: '批准。' }))
+  assert.equal(await outcome, 'allowed-once')
+})
+
+test('审批期间无关消息不会误判为拒绝', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  void harness.adapter.handler?.(inbound())
+  await waitFor(() => harness.prompts.length === 1)
+
+  const listener = harness.listeners('approval/request')[0]
+  assert.ok(listener)
+  const outcome = listener(
+    { agent: { id: 'session-1' }, toolName: 'bash', reason: '需要执行命令' },
+    () => Promise.resolve('unavailable'),
+  ) as Promise<ApprovalOutcome>
+
+  await waitFor(() => harness.sent.some(text => text.includes('需要你的批准')))
+  void harness.adapter.handler?.(inbound({ messageId: 'm-chat', text: '在吗' }))
+  await waitFor(() => harness.sent.some(text => text.includes('审批还在等你')))
+
+  void harness.adapter.handler?.(inbound({ messageId: 'm-yes', text: '允许' }))
+  assert.equal(await outcome, 'allowed-once')
+})
+
+test('结构化提问转发到聊天，回复序号后返回答案', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  void harness.adapter.handler?.(inbound())
+  await waitFor(() => harness.prompts.length === 1)
+
+  const listener = harness.listeners('user-questions/request')[0]
+  assert.ok(listener)
+  const request = {
+    agent: { id: 'session-1' },
+    questions: [{ id: 'q1', question: '去哪个城市？', options: [{ label: '武汉' }, { label: '郑州' }] }],
+  }
+  const answer = listener(request, () => Promise.resolve({ answers: [] })) as Promise<AskUserQuestionAnswer>
+
+  await waitFor(() => harness.sent.some(text => text.includes('去哪个城市')))
+  void harness.adapter.handler?.(inbound({ messageId: 'm-question', text: '1' }))
+  const resolved = await answer
+  assert.equal(resolved.answers[0]?.selected[0], '武汉')
+})
+
+test('新建会话使用 workspaceId 让 DSH 自动挂接工作区', async () => {
+  const harness = createHarness({
+    config: { security: { owners: { weixin: ['u1'] } } },
+    resolveSessionTarget: async () => ({ workspaceId: 'w-link' }),
+  })
+  await harness.adapter.handler?.(inbound())
+  await waitFor(() => harness.prompts.length === 1)
+  assert.deepEqual(harness.createdRequests[0], { workspaceId: 'w-link' })
 })

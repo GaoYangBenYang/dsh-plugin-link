@@ -124,9 +124,12 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
     registry: () => resolveWorkspaceRegistry(ctx),
     log,
   })
-  const bridge = new Bridge({ ctx, config, store, security, log, resolveCwd: () => linkWorkspace.resolve() })
+  const bridge = new Bridge({ ctx, config, store, security, log, resolveSessionTarget: () => linkWorkspace.resolveTarget() })
   // 启动时就建好工区：侧边栏立刻出现 Link 分组，第一条消息也直接落进去。
-  void linkWorkspace.resolve().catch(error => log(`Link 工作区准备失败：${(error as Error).message}`))
+  // 顺带把已有的 peer 会话补挂进去（cwd 不匹配的旧会话会被忽略）。
+  void linkWorkspace.resolveTarget()
+    .then(() => linkWorkspace.attachExisting(store.peerSessionIds()))
+    .catch(error => log(`Link 工作区准备失败：${(error as Error).message}`))
 
   const adapters: ChannelAdapter[] = []
   if (config.weixin.enabled) adapters.push(new WeixinAdapter({ config, store, log, stateDir }))

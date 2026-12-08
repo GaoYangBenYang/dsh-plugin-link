@@ -90,11 +90,14 @@ export interface DshLogger {
 export type LoggerLike = DshLogger | ((message: string) => void)
 
 export interface AgentLike {
-  session: { id: string }
+  /** 当前 DSH 的 Agent 用 `id` 直接表示 SessionId。 */
+  readonly id?: string
+  /** 旧版结构（agent.session.id）；保留兼容。 */
+  readonly session?: { readonly id?: string }
 }
 
 export interface SessionControllerLike {
-  create(request: { cwd?: string }): Promise<{ sessionId: string }>
+  create(request: { cwd?: string; workspaceId?: string }): Promise<{ sessionId: string }>
   resolveAgent(sessionId: string): Promise<{ agent: AgentLike } | { error: { code: string; message?: string } }>
   prompt(request: PromptRequest, signal: AbortSignal): Promise<{ accepted: true }>
   cancel(request: { sessionId: string }): unknown
@@ -133,7 +136,7 @@ export interface SessionLike {
 }
 
 export interface ApprovalRequestLike {
-  agent?: { session?: { id?: string } }
+  agent?: AgentLike
   toolName: string
   reason?: string
   displayReason?: { en?: string; [locale: string]: string | undefined }
@@ -167,13 +170,19 @@ export interface AskUserQuestionAnswer {
 
 export interface AskUserQuestionRequestLike {
   questions: AskUserQuestionItem[]
-  agent?: { session?: { id?: string } }
+  agent?: AgentLike
+}
+
+/** 新建会话的目标：`workspaceId` 让 DSH 自动把会话挂到工作区，与 `cwd` 二选一。 */
+export interface SessionCreationTarget {
+  readonly workspaceId?: string
+  readonly cwd?: string
 }
 
 /** 插件运行所需的 Host 能力；缺失字段由 adapter/测试桩补齐。 */
 export interface DshContext {
   logger?: DshLogger | ((name: string) => DshLogger)
-  on(event: string, listener: (...args: any[]) => any): () => void
+  on(event: string, listener: (...args: any[]) => any, options?: { prepend?: boolean; global?: boolean }): () => void
   effect?(callback: () => () => void | Promise<void>): unknown
   get?(name: string): unknown
   inject?(names: string[], callback: (scope: Record<string, any>) => void): unknown

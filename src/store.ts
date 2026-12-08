@@ -75,6 +75,12 @@ export class Store {
     return Object.keys(this.state.peers).length
   }
 
+  /** 已映射的会话 id，启动时用于把旧会话补挂到工作区。 */
+  peerSessionIds(): string[] {
+    const ids = Object.values(this.state.peers).map(peer => peer.sessionId)
+    return [...new Set(ids.filter(id => typeof id === 'string' && id !== ''))]
+  }
+
   /**
    * 从磁盘重新读取某个 bot 记录。
    * 扫码可能由另一个插件实例完成；本实例的启动快照里没有新 token，
