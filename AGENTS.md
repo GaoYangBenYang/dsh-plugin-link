@@ -38,7 +38,7 @@ cordis.patch.yml      # 插入 Host 插件行（config 里的 qq 段）
 tsconfig.json         # src → dist（NodeNext + strict），排除 client.ts
 tsconfig.client.json  # client.ts → dist/client.js（module: none，必须是脚本）
 tsconfig.test.json    # src + test → build，供 node --test
-icon.svg / LICENSE / locale/{zh,en}.json / docs/DETAIL.md
+README.md / icon.svg / LICENSE / locale/{zh,en}.json / docs/DETAIL.md
 vendor/qrcode.cjs     # 内置 MIT 二维码编码器（微信扫码用）
 src/
   index.ts            # Host 入口：apply / inject / optional

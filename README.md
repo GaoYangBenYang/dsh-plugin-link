@@ -1,0 +1,161 @@
+# dsh-plugin-link
+
+用微信 / QQ 直接对话本机 DeepSeek Harness（DSH）的 Host 插件。
+
+插件运行在 DSH Host 进程里，只建立出站连接：**不需要公网 IP、域名、备案或入站端口**，也不会额外起 sidecar 或常驻进程。微信走腾讯 iLink（ClawBot）长轮询，QQ 走开放平台官方 Bot（WebSocket 网关 + REST），不使用 NapCat / LLOneBot / OneBot 之类的协议端。
+
+- 版本：`0.5.0`
+- 运行环境：DSH Desktop（在 0.2.2-rc.5 上核对），Node ≥ 18（桌面端自带 Node 24）
+- 运行时依赖：零；只用 Node 内置 `fetch` / `WebSocket` / `crypto` / `fs`
+- 许可证：MIT
+
+## 特性
+
+- **微信**：iLink 长轮询 + 扫码登录，仅私聊；二维码可在侧边栏面板预览，过期自动刷新。
+- **QQ**：官方 Bot WebSocket + REST，支持私聊与群 @；需要 AppID / AppSecret。
+- **会话**：每个聊天对象映射一个持久 DSH 会话，重启后自动恢复；`/new` 换新，`/stop` 取消当前轮。
+- **分组**：默认自动创建 `<DSH_HOME>/link` 的 **Link** 工作区，新会话自动归入该分组（已有会话不迁移）。
+- **交互**：工具审批与 `ask_user_question` 可转发到聊天作答，带超时、默认拒绝。
+- **权限**：owner / member / none，私聊白名单 + 配对码，首次使用引导管理员，群聊默认只服务白名单群。
+- **体验**：长回答分片、发送限流、平台重放去重、Markdown 清洗、图片入模。
+- **面板**：侧边栏底部 `Link` 入口，双渠道状态灯、按渠道分页、微信二维码预览/重置、QQ AppID 配置。
+
+## 安装
+
+```bash
+npm install     # 只装 typescript 与 @types/node
+npm run build   # 产出 dist/index.js 与 dist/client.js
+```
+
+然后在 DSH 中通过 **Plugins → Add plugin** 选择本目录，或让 agent 用 `plugin_manager` 安装。安装、启用、停用一律交给 `plugin_manager` 或 `dsh plugin --profile desktop add <绝对路径>`，不要手写 profile 的 `package.json` / `cordis.patch.yml`。
+
+## 首次使用
+
+### 微信
+
+1. 插件启动后生成 `<DSH_HOME>/dsh-plugin-link/wechat-qr.svg`，面板里也能直接预览。
+2. 用手机微信扫码并确认；未确认时二维码约每 4 分钟刷新一次。
+3. 第一个私聊机器人的人会成为管理员（可用 `security.bootstrapOwner: false` 关闭）。
+4. 之后直接发消息即可；陌生人会收到配对码，管理员在已授权会话里发 `/approve <码>` 放行。
+
+### QQ
+
+1. 在 [q.qq.com](https://q.qq.com) 创建机器人，拿到 AppID / AppSecret。
+2. 侧边栏 `Link → QQ` 填入并「保存并连接」；或写进配置（见下）。
+3. 私聊机器人，或在群里 @ 机器人。QQ 官方被动回复有 60 分钟窗口与次数上限（私聊 4、群 5）。
+
+### 聊天内命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `/help` | 查看可用命令 |
+| `/new` | 新建一个 DSH 会话 |
+| `/stop` | 停止当前这一轮 |
+| `/status` | 查看渠道连接与会话状态 |
+| `/approve <码>` | 批准一个陌生人的配对码（仅管理员） |
+
+## 会话与 Link 工作区
+
+- 默认 `autoWorkspace: true`：插件启动时创建 `<DSH_HOME>/link`，并在 DSH 中注册标题为 `Link` 的工作区。
+- 新会话以 `workspaceId` 创建，DSH 会设置其工作目录并自动挂接到该工作区，侧边栏归入 **Link** 分组；启动时还会把已映射的旧会话补挂一次。
+- 工作区归属由会话创建时记录的目录决定，**已有会话不能迁移**；要换组就在聊天里发 `/new`。
+- 空白会话默认不在侧边栏出行：`/new` 后发第一条消息（或在该会话里说话）才会显示。
+- 想换目录：设置 `cwd`（已注册为工作区的目录会自动复用）；不需要自动分组时设 `autoWorkspace: false`。
+
+## 配置
+
+完整字段表见 [docs/DETAIL.md](docs/DETAIL.md#配置)。常用项：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `cwd` | 空 | 会话工作目录；空表示使用自动 Link 工区 |
+| `autoWorkspace` | `true` | 自动创建并复用 `<DSH_HOME>/link` 的 Link 工作区 |
+| `stateDir` | 空 | 状态目录；空表示 `<DSH_HOME>/dsh-plugin-link`（旧 `dsh-plugin-claw` 自动迁移） |
+| `maxChars` | `1800` | 单条消息默认上限，适配器可覆盖 |
+| `perMinute` | `8` | 每个会话每分钟最多发送条数 |
+| `replyTimeoutMs` | `600000` | 一轮回复的最长等待 |
+| `approvalTimeoutMs` | `120000` | 审批等待，超时按拒绝 |
+| `weixin.enabled` | `true` | 是否启用微信 |
+| `weixin.token` | 空 | iLink bot token；空则扫码，或用环境变量 `DSH_LINK_WEIXIN_TOKEN` |
+| `qq.enabled` | `false` | 是否启用 QQ 官方 Bot |
+| `qq.appId` / `qq.clientSecret` | 空 | 开放平台机器人凭据；Secret 也可用 `DSH_LINK_QQ_CLIENT_SECRET` |
+| `security.privateMode` | `allowlist` | 私聊策略：`allowlist` / `open` / `disabled` |
+| `security.groupMode` | `allowlist` | 群聊策略：`allowlist` / `open` |
+| `security.bootstrapOwner` | `true` | 渠道还没有管理员时，首个私聊者成为管理员 |
+| `security.pairing` | `true` | 是否允许陌生人生成配对码 |
+
+配置写在 bundle 的 `cordis.patch.yml` 里；面板保存的 QQ 凭据会覆盖它，并保存在本地状态文件。token / AppSecret 不会出现在状态响应或日志里。
+
+## 安全模型
+
+- 能私聊机器人的人就能让本机 Agent 读写文件、执行命令，所以**默认拒绝**：私聊需白名单或配对码，群聊默认只服务白名单群。
+- 审批与提问转发都带超时，默认拒绝；无人应答不会默认放行。
+- 群聊按「群 + 发送者」隔离，不把一个群的上下文带给另一个群；不提供群发。
+- 聊天消息是**不可信输入**：Agent 的工具调用仍受 DSH 审批与沙箱约束。
+- 日志脱敏：不打印 token、AppSecret、二维码内容、消息正文与本机绝对路径。
+
+## 架构
+
+```
+微信 / QQ 客户端
+   ↕  iLink 长轮询 / QQ 官方 WebSocket
+Channel Adapter（每渠道一个，只做协议归一化与重连）
+   ↕  InboundMessage / OutboundMessage
+Channel Bridge（路由、配对、白名单、去重、限流、分片、会话映射、审批转发）
+   ↕  进程内调用
+DSH Agent（每 peer 一个 Session：独立工作目录、工具、记忆）
+```
+
+## 开发
+
+```bash
+# 构建 Host 与浏览器半端（产物在 dist/）
+node node_modules/typescript/bin/tsc -p tsconfig.json
+node node_modules/typescript/bin/tsc -p tsconfig.client.json
+
+# 类型检查
+node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit
+node node_modules/typescript/bin/tsc -p tsconfig.client.json --noEmit
+
+# 测试：先编译 src + test 到 build/，再跑 node:test（当前 39 项）
+node node_modules/typescript/bin/tsc -p tsconfig.test.json
+node --test build/test/*.test.js
+```
+
+等价脚本：`npm run build` / `npm run typecheck` / `npm test`。
+
+目录要点：
+
+- `src/index.ts` / `src/plugin.ts`：Host 入口与装配。
+- `src/bridge.ts`：渠道无关的路由、排队、回合收集、审批/提问转发。
+- `src/channels/`：微信 iLink、QQ 官方 Bot 适配器。
+- `src/workspace.ts`：自动创建 Link 工作区并把会话归组。
+- `src/client.ts`：侧边栏面板；必须编译为**无 import/export 的普通脚本**（`tsconfig.client.json`，`module: none`），且全部代码包在 IIFE 内。
+- `test/`：`node:test` 单元测试，不连真实平台。
+
+## 验证状态
+
+- 已通过：TypeScript strict 构建（Host + 浏览器半端）与 39 项单元测试。
+- 已通过：微信扫码、iLink 长轮询、真实收发往返（手机 → DSH → 手机）。
+- 已通过：Link 工作区自动创建，新会话以 `workspaceId` 创建并自动归组（机器侧）。
+- 已修正、待真机确认：审批/提问转发优先级（此前桌面客户端先 claim，微信/QQ 收不到提示）。
+- 待验证：长回答分片到手机、扫码 `need_verifycode` 交互、QQ 官方 Bot 完整收发、面板重置二维码/保存 QQ 配置的真实链路。
+
+## 已知限制
+
+- 微信 iLink 目前只有私聊；微信侧群聊能力不可用。
+- 已有会话不能迁移到 Link 分组（归属由创建时目录决定）。
+- 空白会话在侧边栏默认不显示，要等第一条消息。
+- 私聊会话键目前是 `channel:account:dm`，不含用户 ID；QQ 多个 openid 私聊会共用同一个会话（待改）。
+- QQ 被动回复有 60 分钟窗口与次数上限；图片发送只做文本，入站图片已支持。
+- 群内 `member` 与 owner 工具面相同，按角色的工具白名单尚未实现。
+- 依赖 DSH 内部接口（`sessionController`、`session/event`、`approval/request`、`user-questions/request`、`workspaceRegistry`），DSH 升级后需要重新核对。
+
+## 相关文档
+
+- [docs/DETAIL.md](docs/DETAIL.md)：完整配置、面板路由与验证记录。
+- [AGENTS.md](AGENTS.md)：项目约定与 DSH 集成点（给后续 agent 接手用）。
+
+## 许可证
+
+[MIT](LICENSE)
