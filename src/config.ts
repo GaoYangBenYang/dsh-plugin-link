@@ -25,7 +25,7 @@ const DEFAULT_CONFIG: LinkConfig = {
   progress: true,
   notify: {
     enabled: false,
-    channel: 'weixin',
+    channels: ['weixin'],
     // 空 peer 表示该渠道只有一个已授权私聊对象时自动使用。
     peer: '',
     progress: true,
@@ -186,13 +186,20 @@ function normalizeSecurity(section: Record<string, unknown>): SecurityConfig {
 function normalizeNotify(section: Record<string, unknown>): NotifyConfig {
   return {
     enabled: section.enabled === true,
-    channel: oneOf(section.channel, CHANNELS, 'weixin'),
+    channels: normalizeChannels(section.channels ?? section.channel),
     peer: String(section.peer ?? '').trim(),
     progress: section.progress !== false,
     completion: section.completion !== false,
     subagents: section.subagents !== false,
     minIntervalMs: positiveInt(section.minIntervalMs, DEFAULT_CONFIG.notify.minIntervalMs, { min: 5000, max: 600_000 }),
   }
+}
+
+/** 允许 `channels: [...]`，也兼容旧的单值 `channel`。 */
+function normalizeChannels(value: unknown): ChannelName[] {
+  const raw = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]
+  const picked = raw.filter((item): item is ChannelName => item === 'weixin' || item === 'qq')
+  return picked.length === 0 ? [...DEFAULT_CONFIG.notify.channels] : [...new Set(picked)]
 }
 
 export { DEFAULT_CONFIG }

@@ -48,7 +48,9 @@ class FakeAdapter implements ChannelAdapter {
 interface Harness {
   bridge: Bridge
   adapter: FakeAdapter
+  adapters: Map<ChannelName, FakeAdapter>
   sent: string[]
+  sentBy: (channel: ChannelName) => string[]
   prompts: PromptRequest[]
   createdRequests: SessionCreationTarget[]
   peers: Record<string, PeerRecord>
@@ -60,10 +62,12 @@ interface Harness {
 
 function createHarness({
   channel = 'weixin',
+  channels,
   config: overrides = {},
   resolveSessionTarget,
 }: {
   channel?: ChannelName
+  channels?: ChannelName[]
   config?: Record<string, unknown>
   resolveSessionTarget?: () => Promise<SessionCreationTarget | undefined>
 } = {}): Harness {
@@ -136,12 +140,17 @@ function createHarness({
     ...(resolveSessionTarget === undefined ? {} : { resolveSessionTarget }),
   })
   const adapter = new FakeAdapter(channel)
-  bridge.start([adapter])
+  const adapters = new Map<ChannelName, FakeAdapter>()
+  for (const name of channels ?? [channel]) adapters.set(name, name === channel ? adapter : new FakeAdapter(name))
+  if (!adapters.has(channel)) adapters.set(channel, adapter)
+  bridge.start([...adapters.values()])
 
   return {
     bridge,
     adapter,
+    adapters,
     sent: adapter.sent,
+    sentBy: name => adapters.get(name)?.sent ?? [],
     prompts,
     createdRequests,
     peers,
@@ -409,6 +418,24 @@ test('自动通知：子代理按批次报开始/全部完成，父会话进度�
 
   harness.emit('session/event', parent, { type: 'turn/end', data: { turn: 1 } })
   await waitFor(() => harness.sent.some(text => text.includes('已完成') && text.includes('含 2 个子代理')))
+})
+
+test('自动通知可同时推到 weixin 与 qq', async () => {
+  const harness = createHarness({
+    channels: ['weixin', 'qq'],
+    config: {
+      security: { owners: { weixin: ['u1'], qq: ['q1'] } },
+      notify: { enabled: true, channels: ['weixin', 'qq'] },
+    },
+  })
+  harness.peers['weixin:bot:dm'] = { sessionId: 'session-wx', contextToken: 'ctx-1', peerKind: 'private', peerId: 'u1', userId: 'u1' }
+  harness.peers['qq:1905317800:dm'] = { sessionId: 'session-qq', peerKind: 'private', peerId: 'q1', userId: 'q1' }
+  const session = { id: 'session-local' }
+
+  harness.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
+  await waitFor(() => harness.sentBy('weixin').some(text => text.includes('已完成'))
+    && harness.sentBy('qq').some(text => text.includes('已完成')))
 })
 
 test('notify.subagents 关闭时子代理不推送', async () => {

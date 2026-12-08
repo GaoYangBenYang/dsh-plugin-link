@@ -776,22 +776,33 @@ export class Bridge {
   private async notify(text: string): Promise<void> {
     const notify = this.config.notify
     if (!notify.enabled) return
-    try {
-      await this.push({
-        channel: notify.channel,
-        ...(notify.peer === '' ? {} : { peer: notify.peer }),
-        text,
-      })
-      this.notifySent += 1
+    const failures: string[] = []
+    let delivered = 0
+    for (const channel of notify.channels) {
+      try {
+        await this.push({
+          channel,
+          ...(notify.peer === '' ? {} : { peer: notify.peer }),
+          text,
+        })
+        delivered += 1
+      } catch (error) {
+        failures.push(`${channel}: ${(error as Error).message}`)
+      }
+    }
+    if (delivered > 0) {
+      this.notifySent += delivered
       this.notifyLastAt = Date.now()
-      this.notifyLastError = undefined
-      this.notifyErrorLogged = false
-    } catch (error) {
-      this.notifyLastError = (error as Error).message
+    }
+    if (failures.length > 0) {
+      this.notifyLastError = failures.join('；')
       if (this.notifyErrorLogged) return
       this.notifyErrorLogged = true
-      this.log(`自动通知发送失败：${(error as Error).message}`)
+      this.log(`自动通知发送失败：${this.notifyLastError}`)
+      return
     }
+    this.notifyLastError = undefined
+    this.notifyErrorLogged = false
   }
 
   private async onApproval(request: ApprovalRequestLike, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome> {

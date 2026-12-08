@@ -16,4 +16,6 @@
           groupMode: allowlist
         notify:
           enabled: true
-          channel: weixin
+          channels:
+            - weixin
+            - qq

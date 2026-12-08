@@ -58,7 +58,7 @@ src/
   channels/
     weixin.ts         # 微信 iLink 适配器
     qq-official.ts    # QQ 官方 Bot 适配器
-test/                 # node:test（TS），51 项
+test/                 # node:test（TS），52 项
 dist/                 # tsc 产物（本地构建，git 忽略；DSH 加载它）
 ```
 
@@ -81,7 +81,7 @@ DSH 升级后必须重新核对，内部 API 不保证跨版本稳定：
 | 创建 / 恢复会话 | `ctx.sessionController.create()`、`resolveAgent(sessionId)` |
 | 投递用户消息 | `ctx.sessionController.prompt(request, signal)`（内部走 `agent.followup`） |
 | 观察本轮 | `ctx.on('session/event', ...)`、`agent/status`、`agent.whenIdle()`；事件的 `session.header.origin === 'subagent'` / `delegationDepth > 0` 可识别子代理，自动通知按批次聚合 |
-| 自动通知 | 非聊天来源会话的 `tool/call` / `turn/end` 经 `link_push` 的逻辑推到 `notify.channel` 的唯一已授权私聊对象；子代理按批次聚合（首个开始、整批完成），父会话进度带运行中数量；`/status.notify` 暴露 sent/lastAt/lastError/activeSubagents |
+| 自动通知 | 非聊天来源会话的 `tool/call` / `turn/end` 经 `link_push` 的逻辑推到 `notify.channels` 里每个渠道的唯一已授权私聊对象；子代理按批次聚合（首个开始、整批完成），父会话进度带运行中数量；`/status.notify` 暴露 channels/sent/lastAt/lastError/activeSubagents |
 | 审批 | `ctx.on('approval/request', ...)` waterfall answerer |
 | 结构化提问 | `ctx.on('user-questions/request', ...)` |
 | 审批/提问取会话 | 请求里用 `agent.id`（兼容旧 `agent.session.id`）；answerer 必须 `{ global: true, prepend: true }` 注册，否则桌面客户端的转发 answerer 先 claim，聊天侧永远收不到 |
@@ -121,7 +121,7 @@ node node_modules/typescript/bin/tsc -p tsconfig.client.json
 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit
 node node_modules/typescript/bin/tsc -p tsconfig.client.json --noEmit
 
-# 测试：先编译 src+test 到 build/，再跑 node:test（51 项）
+# 测试：先编译 src+test 到 build/，再跑 node:test（52 项）
 node node_modules/typescript/bin/tsc -p tsconfig.test.json
 node --test build/test/*.test.js
 ```

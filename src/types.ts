@@ -244,12 +244,13 @@ export interface SecurityConfig {
 /** 自动进度/完成通知：把本机各个 DSH 会话的动静推到聊天。 */
 export interface NotifyConfig {
   enabled: boolean
-  channel: ChannelName
-  /** 目标 peer；空表示该渠道只有一个已授权私聊对象时自动使用。 */
+  /** 要推送的渠道；同一个事件会向每个渠道各发一条。 */
+  channels: ChannelName[]
+  /** 目标 peer；空表示每个渠道只有一个已授权私聊对象时自动使用。 */
   peer: string
   progress: boolean
   completion: boolean
-  /** 是否推送子代理的开始/完成。 */
+  /** 是否推送子代理的开始/批次完成。 */
   subagents: boolean
   /** 同一会话两次进度通知的最小间隔。 */
   minIntervalMs: number

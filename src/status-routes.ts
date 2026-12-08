@@ -66,6 +66,7 @@ export interface StatusReport {
   }
   notify: {
     enabled: boolean
+    channels: string[]
     sent: number
     lastAt: number | null
     lastError: string | null
@@ -152,6 +153,7 @@ export function buildStatusReport(input: StatusInput): StatusReport {
     },
     notify: {
       enabled: config.notify.enabled,
+      channels: [...config.notify.channels],
       sent: notifyStats?.sent ?? 0,
       lastAt: notifyStats !== undefined && notifyStats.lastAt > 0 ? notifyStats.lastAt : null,
       lastError: notifyStats?.lastError ?? null,

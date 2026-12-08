@@ -83,7 +83,8 @@ link_push({ channel: 'weixin', text: '构建完成：dist/ 已更新，用时 3 
 
 - 一个**本机会话**（不是聊天来源、也不是子代理）每次 `tool/call` 按 `minIntervalMs`（默认 60 秒）推一条进度，例如「⏳ 正在执行命令 · 会话 xxx」；
 - 每次 `turn/end` 推一条完成摘要：会话标题（没有标题时用短 id）、用时、助手回复前 180 字；
-- 通知目标优先用 `notify.peer`；为空时要求该渠道只有一个已授权私聊对象。微信需要该对象最近一次入站消息的 `context_token`；
+- `notify.channels` 支持同时推到多个渠道（例如 `[weixin, qq]`），每个渠道独立选目标、独立计成功/失败；
+- 通知目标优先用 `notify.peer`；为空时要求该渠道只有一个已授权私聊对象（多渠道时建议留空，让每个渠道各自解析）。微信需要该对象最近一次入站消息的 `context_token`，QQ 按主动消息发送；
 - 聊天来源的会话不重复推送（它本来就会把进度和回复发回聊天）；
 - 子代理：同一父会话的一批子代理只在**第一个开始**时推一条「🤖 子代理开始」，**整批结束**时推一条「✅ 子代理全部完成（累计 N 个）」；父会话的工具进度会带「子代理 N 个运行中」，完成摘要会带「含 N 个子代理」。`notify.subagents` 可整体关闭；
 - `/status` 的 `notify` 段会显示 `enabled`、`sent`、`lastAt`、`lastError`、`activeSubagents`，便于确认通知有没有发出去。
@@ -110,7 +111,7 @@ link_push({ channel: 'weixin', text: '构建完成：dist/ 已更新，用时 3 
 | `security.bootstrapOwner` | `true` | 渠道还没有管理员时，首个私聊者成为管理员 |
 | `security.pairing` | `true` | 是否允许陌生人生成配对码 |
 | `notify.enabled` | `false` | 自动进度/完成通知；本仓库 `cordis.patch.yml` 里开着 |
-| `notify.channel` | `weixin` | 通知渠道：`weixin` / `qq` |
+| `notify.channels` | `[weixin]` | 通知渠道列表，可同时填 `weixin`、`qq`；旧的单值 `channel` 仍兼容 |
 | `notify.peer` | 空 | 目标 peer；空表示该渠道只有一个已授权私聊对象时自动使用 |
 | `notify.progress` | `true` | 是否推送工具进度 |
 | `notify.completion` | `true` | 是否推送完成通知 |
@@ -174,6 +175,7 @@ node --test build/test/*.test.js
 - 已通过：`link_push` 主动推送（2026-12-08）——微信（`context_token` 持久化）与 QQ（主动消息）均由本地会话调用后确认收到。
 - 已通过：自动完成通知（2026-12-08）——定时会话跑完一轮后微信收到「✅ 会话 … 已完成」；进度通知按 `minIntervalMs` 节流。
 - 已通过：子代理批次通知（2026-12-08）——刷新 `context_token` 后收到「🤖 子代理开始」与「✅ 子代理全部完成（累计 1 个）」两条。
+- 已通过：微信 + QQ 双渠道通知（2026-12-08）——`channels: [weixin, qq]` 时同一个子代理批次在两个渠道各收到开始/全部完成两条。
 - 已修正、待真机确认：审批/提问转发优先级（此前桌面客户端先 claim，微信/QQ 收不到提示）。
 - 待验证：长回答分片到手机、扫码 `need_verifycode` 交互、QQ 官方 Bot 完整收发、面板重置二维码/保存 QQ 配置的真实链路。
 
