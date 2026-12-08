@@ -12,6 +12,8 @@ const CHANNELS: ChannelName[] = ['weixin', 'qq']
 const DEFAULT_CONFIG: LinkConfig = {
   /** Agent 会话的工作目录；空串表示跟随 DSH 默认。 */
   cwd: '',
+  /** 默认开启：自动建 <DSH_HOME>/link 工作区，让插件新建的会话归入 Link 分组。 */
+  autoWorkspace: true,
   /** 状态目录；空串表示 <DSH_HOME>/dsh-plugin-link。 */
   stateDir: '',
   maxChars: 1800,
@@ -110,6 +112,7 @@ export function normalizeConfig(raw: unknown): LinkConfig {
   mergeDefaults(config as unknown as Record<string, unknown>, raw)
 
   config.cwd = String(config.cwd ?? '').trim()
+  config.autoWorkspace = config.autoWorkspace !== false
   config.stateDir = String(config.stateDir ?? '').trim()
   config.maxChars = positiveInt(config.maxChars, DEFAULT_CONFIG.maxChars, { min: 200, max: 8000 })
   config.perMinute = positiveInt(config.perMinute, DEFAULT_CONFIG.perMinute, { min: 1, max: 120 })

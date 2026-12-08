@@ -226,6 +226,8 @@ export interface SecurityConfig {
 
 export interface LinkConfig {
   cwd: string
+  /** 自动创建并复用 <DSH_HOME>/link 的 Link 工作区，把新建会话归入该分组。 */
+  autoWorkspace: boolean
   stateDir: string
   maxChars: number
   perMinute: number

@@ -77,6 +77,8 @@ export interface BridgeOptions {
   store: Store
   security: Security
   log: (message: string) => void
+  /** 解析新会话的 cwd；undefined 表示使用 DSH 默认目录。 */
+  resolveCwd?: () => Promise<string | undefined>
 }
 
 function parseCommand(text: string): ParsedCommand | undefined {
@@ -291,7 +293,17 @@ export class Bridge {
       }
       this.log(`会话 ${shortId(state.sessionId)} 不可恢复（${found.error.code}），将新建`)
     }
-    const request: { cwd?: string } = this.config.cwd === '' ? {} : { cwd: this.config.cwd }
+    let cwd: string | undefined
+    if (this.options.resolveCwd !== undefined) {
+      try {
+        cwd = await this.options.resolveCwd()
+      } catch (error) {
+        this.log(`解析会话工作目录失败：${(error as Error).message}`)
+      }
+    } else if (this.config.cwd !== '') {
+      cwd = this.config.cwd
+    }
+    const request: { cwd?: string } = cwd === undefined || cwd === '' ? {} : { cwd }
     const created = await this.ctx.sessionController.create(request)
     state.sessionId = created.sessionId
     this.store.setPeer(state.key, { sessionId: created.sessionId, createdAt: Date.now() })

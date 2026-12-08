@@ -10,6 +10,8 @@ import { Store } from './store.js'
 import { Security } from './security.js'
 import { Bridge } from './bridge.js'
 import { applyStoredOverrides } from './runtime-config.js'
+import { LinkWorkspace } from './workspace.js'
+import type { WorkspaceRegistryLike } from './workspace.js'
 import { WeixinAdapter } from './channels/weixin.js'
 import { QqOfficialAdapter } from './channels/qq-official.js'
 import { registerStatusRoutes } from './status-routes.js'
@@ -43,6 +45,17 @@ function readVersion(): string {
     return manifest.version ?? '0.0.0'
   } catch {
     return '0.0.0'
+  }
+}
+
+/** 取可选的 workspaceRegistry；宿主没挂载该功能时返回 undefined。 */
+function resolveWorkspaceRegistry(ctx: DshContext): WorkspaceRegistryLike | undefined {
+  if (typeof ctx.get !== 'function') return undefined
+  try {
+    const candidate = ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
+    return typeof candidate?.create === 'function' ? candidate : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -102,7 +115,18 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
   applyStoredOverrides(config, store)
 
   const security = new Security(config, store, log)
-  const bridge = new Bridge({ ctx, config, store, security, log })
+  // 新会话的 cwd 决定侧边栏分组：默认指向 <DSH_HOME>/link 的 Link 工作区。
+  const linkWorkspace = new LinkWorkspace({
+    cwd: config.cwd,
+    enabled: config.autoWorkspace,
+    directory: path.join(resolveDshHome(), 'link'),
+    title: 'Link',
+    registry: () => resolveWorkspaceRegistry(ctx),
+    log,
+  })
+  const bridge = new Bridge({ ctx, config, store, security, log, resolveCwd: () => linkWorkspace.resolve() })
+  // 启动时就建好工区：侧边栏立刻出现 Link 分组，第一条消息也直接落进去。
+  void linkWorkspace.resolve().catch(error => log(`Link 工作区准备失败：${(error as Error).message}`))
 
   const adapters: ChannelAdapter[] = []
   if (config.weixin.enabled) adapters.push(new WeixinAdapter({ config, store, log, stateDir }))
