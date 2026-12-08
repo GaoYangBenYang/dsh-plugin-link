@@ -173,6 +173,10 @@ node --test build/test/*.test.js
 - [docs/DETAIL.md](docs/DETAIL.md)：完整配置、面板路由与验证记录。
 - [AGENTS.md](AGENTS.md)：项目约定与 DSH 集成点（给后续 agent 接手用）。
 
+## 图标
+
+图标是一枚倾斜的链环套住 DeepSeek 鲸鱼：链环后弧在鲸鱼身后（深蓝），前弧用浅蓝压在鲸鱼身上，形成前后穿插的层次；鲸鱼轮廓取自 DeepSeek 官方鲸鱼标记的 path 数据（DSH favicon 的同一份 path），仅用于标识本插件与 DeepSeek Harness 的关联，DeepSeek 名称与标识归其权利人所有。链环构图与配色为本项目原创。
+
 ## 许可证
 
 [MIT](LICENSE)
