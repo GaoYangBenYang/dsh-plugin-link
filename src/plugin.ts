@@ -128,7 +128,31 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
     registry: () => resolveWorkspaceRegistry(ctx),
     log,
   })
-  const bridge = new Bridge({ ctx, config, store, security, log, resolveSessionTarget: () => linkWorkspace.resolveTarget() })
+  const bridge = new Bridge({
+    ctx,
+    config,
+    store,
+    security,
+    log,
+    resolveSessionTarget: () => linkWorkspace.resolveTarget(),
+    workspaceLabel: cwd => {
+      if (cwd === undefined || cwd === '') return '未知工区'
+      if (path.resolve(cwd) === path.resolve(path.join(resolveDshHome(), 'link'))) return 'Link'
+      const base = path.basename(cwd)
+      return base === '' ? cwd : base
+    },
+    resolveSessionTitle: session => {
+      try {
+        const service = typeof ctx.get === 'function'
+          ? ctx.get('sessionTitle') as { get?: (value: unknown) => { title?: string } | undefined } | undefined
+          : undefined
+        const title = service?.get?.(session)?.title
+        return typeof title === 'string' && title.trim() !== '' ? title.trim() : undefined
+      } catch {
+        return undefined
+      }
+    },
+  })
   // 启动时就建好工区：侧边栏立刻出现 Link 分组，第一条消息也直接落进去。
   // 顺带把已有的 peer 会话补挂进去（cwd 不匹配的旧会话会被忽略）。
   void linkWorkspace.resolveTarget()

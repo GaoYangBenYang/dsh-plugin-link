@@ -30,7 +30,7 @@ import type {
 } from './types.js'
 import type { Store } from './store.js'
 import type { Security } from './security.js'
-import { splitText, stripMarkdown, progressDetail, formatDuration, shortId, plainSummary } from './render.js'
+import { splitText, stripMarkdown, progressDetail, effectSummary, formatDuration, shortId } from './render.js'
 
 const COMMANDS = ['/help', '/new', '/stop', '/status', '/approve'] as const
 
@@ -59,6 +59,17 @@ interface Interaction {
   parse: (answer: string) => unknown
 }
 
+/** 一轮里的一步工具动作，带结果效果；通知里逐步列出。 */
+interface NotifyStep {
+  index: number
+  callId: string
+  name: string
+  action: string
+  status: 'running' | 'done' | 'failed'
+  effect: string | undefined
+  startedAt: number
+}
+
 /** 非聊天会话的自动通知状态。 */
 interface SessionNotifyState {
   turn: number
@@ -73,6 +84,9 @@ interface SessionNotifyState {
   /** 子代理 descriptor 里的任务标签。 */
   label: string | undefined
   startNotified: boolean
+  /** 本轮所有步骤；已发送的完成步骤会移除，运行中的保留。 */
+  steps: NotifyStep[]
+  stepSeq: number
 }
 
 interface PeerState {
@@ -100,6 +114,10 @@ export interface BridgeOptions {
   log: (message: string) => void
   /** 解析新会话的创建目标（工区或 cwd）；undefined 表示使用 DSH 默认目录。 */
   resolveSessionTarget?: () => Promise<SessionCreationTarget | undefined>
+  /** 把会话 cwd 显示成工区名；默认取路径最后一段。 */
+  workspaceLabel?: (cwd: string | undefined) => string
+  /** 同步读取已有会话标题；session/title 事件可能在插件加载前就发生过。 */
+  resolveSessionTitle?: (session: SessionLike) => string | undefined
 }
 
 function parseCommand(text: string): ParsedCommand | undefined {
@@ -153,6 +171,8 @@ export class Bridge {
   private readonly pushRate = new Map<string, number[]>()
   /** 非聊天会话的进度/完成通知状态。 */
   private readonly notifyStates = new Map<string, SessionNotifyState>()
+  /** session/title 可能早于 turn/start 到达，单独缓存，避免标题被丢掉。 */
+  private readonly sessionTitles = new Map<string, string>()
   /** 父会话 → 正在运行的子代理 id 集合。 */
   private readonly activeSubagents = new Map<string, Set<string>>()
   /** 父会话本轮累计启动的子代理数。 */
@@ -623,6 +643,16 @@ export class Bridge {
     const isSubagent = header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0
     if (isSubagent && !notify.subagents) return
     const type = String(event.type ?? '')
+    if (type === 'session/title') {
+      // 标题可能在任何 turn 之前/之间到达；先缓存，等建状态时再取。
+      const title = typeof event.data?.title === 'string' ? event.data.title.trim() : ''
+      if (title !== '') {
+        this.sessionTitles.set(session.id, title)
+        const existing = this.notifyStates.get(session.id)
+        if (existing !== undefined) existing.title = title
+      }
+      return
+    }
     let state = this.notifyStates.get(session.id)
     if (type === 'turn/start') {
       state = {
@@ -630,12 +660,14 @@ export class Bridge {
         startedAt: Date.now(),
         lastProgressAt: 0,
         lastText: '',
-        title: state?.title,
+        title: state?.title ?? this.sessionTitles.get(session.id) ?? this.options.resolveSessionTitle?.(session),
         completionTurn: undefined,
         subagent: isSubagent,
         parentId: state?.parentId ?? header?.parentSession,
         label: state?.label,
         startNotified: state?.startNotified ?? false,
+        steps: [],
+        stepSeq: 0,
       }
       this.notifyStates.set(session.id, state)
       if (!isSubagent) this.parentSubagentTotals.set(session.id, 0)
@@ -648,12 +680,14 @@ export class Bridge {
           startedAt: Date.now(),
           lastProgressAt: 0,
           lastText: '',
-          title: undefined,
+          title: this.sessionTitles.get(session.id) ?? this.options.resolveSessionTitle?.(session),
           completionTurn: undefined,
           subagent: true,
           parentId: header?.parentSession,
           label: undefined,
           startNotified: false,
+          steps: [],
+          stepSeq: 0,
         }
         this.notifyStates.set(session.id, state)
       }
@@ -663,30 +697,70 @@ export class Bridge {
       return
     }
     if (state === undefined) return
-    if (type === 'session/title') {
-      const title = typeof event.data?.title === 'string' ? event.data.title.trim() : ''
-      if (title !== '') state.title = title
-      return
+    if (state.title === undefined || state.title === '') {
+      const resolved = this.options.resolveSessionTitle?.(session)
+      if (resolved !== undefined) state.title = resolved
     }
     if (type === 'assistant/message') {
       const blocks = (event.data?.message?.content ?? []) as Array<{ type?: string; text?: string }>
       const text = blocks.filter(block => block.type === 'text').map(block => block.text ?? '').join('')
-      if (text !== '') state.lastText = text
+      // assistant/message 可能是增量片段，必须累加；只保留最后一段会丢掉前半段回答。
+      if (text !== '') state.lastText += text
       return
     }
     if (state.subagent) {
       if (type === 'turn/end') this.finishSubagent(session, state, event)
       return
     }
-    if (type === 'tool/call' && notify.progress) {
-      const now = Date.now()
-      if (now - state.lastProgressAt < notify.minIntervalMs) return
+    if (type === 'tool/call') {
       const name = String(event.data?.name ?? '')
       if (name === '') return
+      const callId = String(event.data?.callId ?? '')
+      const argumentsJson = String(event.data?.arguments ?? '')
+      state.stepSeq += 1
+      state.steps.push({
+        index: state.stepSeq,
+        callId,
+        name,
+        action: progressDetail(name, argumentsJson),
+        status: 'running',
+        effect: undefined,
+        startedAt: Date.now(),
+      })
+      if (!notify.progress) return
+      const now = Date.now()
+      if (now - state.lastProgressAt < notify.minIntervalMs) return
       state.lastProgressAt = now
       const active = this.activeSubagents.get(session.id)?.size ?? 0
-      const suffix = active > 0 ? ` · 子代理 ${active} 个运行中` : ''
-      void this.notify(`⏳ ${this.sessionDisplay(session, state)}${progressDetail(name, String(event.data?.arguments ?? ''))}${suffix}`)
+      const lines = [this.notifyHeader(session, state), ...this.stepLines(state)]
+      if (active > 0) lines.push(`· 子代理 ${active} 个运行中`)
+      void this.notify(lines.join('\n'))
+      this.clearCompletedSteps(state)
+      return
+    }
+    if (type === 'tool/result') {
+      const message = event.data?.message
+      const callId = String(message?.toolCallId ?? message?.source?.callId ?? '')
+      const step = callId === '' ? undefined : state.steps.find(candidate => candidate.callId === callId)
+      if (step === undefined) return
+      const blocks = (message?.content ?? []) as Array<{ type?: string; text?: string }>
+      const text = blocks.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+      const failed = message?.isError === true
+      const reason = typeof event.data?.error?.reason === 'string' ? event.data.error.reason : ''
+      const duration = Date.now() - step.startedAt
+      const effect = effectSummary(step.name, text, failed, reason)
+      step.status = failed ? 'failed' : 'done'
+      step.effect = effect === '' ? '' : duration >= 1000 ? `${effect}（${formatDuration(duration)}）` : effect
+      // 长命令或失败立即补一条结果；短命令攒到下一次进度/完成通知，逐步列出。
+      if (notify.progress && (failed || duration >= notify.minIntervalMs)) {
+        const now = Date.now()
+        if (now - state.lastProgressAt >= notify.minIntervalMs) {
+          state.lastProgressAt = now
+          const lines = [this.notifyHeader(session, state), ...this.stepLines(state)]
+          void this.notify(lines.join('\n'))
+          this.clearCompletedSteps(state)
+        }
+      }
       return
     }
     if (type === 'turn/end' && notify.completion) {
@@ -697,11 +771,40 @@ export class Bridge {
       const time = elapsed > 0 ? `（用时 ${formatDuration(elapsed)}）` : ''
       const total = this.parentSubagentTotals.get(session.id) ?? 0
       const extra = total > 0 ? `，含 ${total} 个子代理` : ''
-      const detail = plainSummary(state.lastText, 600)
-      void this.notify(`✅ ${this.sessionDisplay(session, state)}已完成${time}${extra}${detail === '' ? '' : `\n${detail}`}`)
+      const detail = stripMarkdown(state.lastText).trim()
+      const lines = [
+        this.notifyHeader(session, state),
+        `✅ 已完成${time}${extra}`,
+        ...this.stepLines(state),
+        ...(detail === '' ? [] : [detail]),
+      ]
+      void this.notify(lines.join('\n'))
       this.notifyStates.delete(session.id)
       this.parentSubagentTotals.delete(session.id)
     }
+  }
+
+  private notifyHeader(session: SessionLike, state: SessionNotifyState): string {
+    const cwd = session.header?.cwd
+    const fallback = cwd === undefined || cwd === '' ? '未知工区' : String(cwd).split(/[\\/]/).filter(Boolean).pop() ?? cwd
+    const workspace = this.options.workspaceLabel?.(cwd) ?? fallback
+    return `🗂 工区：${workspace === '' ? '未知工区' : workspace}\n💬 会话：${this.sessionDisplay(session, state)}`
+  }
+
+  /** 列出本轮尚未发送的每一步：运行中、成功（带效果）、失败。 */
+  private stepLines(state: SessionNotifyState): string[] {
+    return state.steps.map(step => {
+      if (step.status === 'running') return `#${step.index} ▶ ${step.action}`
+      const action = step.action.replace(/^正在/, '')
+      const effect = step.effect === undefined || step.effect === '' ? '' : ` → ${step.effect}`
+      const mark = step.status === 'failed' ? '✗' : '✓'
+      return `#${step.index} ${mark} ${action}${effect}`
+    })
+  }
+
+  /** 已发送的完成步骤移除，运行中的保留到下一次通知。 */
+  private clearCompletedSteps(state: SessionNotifyState): void {
+    state.steps = state.steps.filter(step => step.status === 'running')
   }
 
   private startSubagent(session: SessionLike, state: SessionNotifyState): void {

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { charLength, plainSummary, progressDetail, progressLine, splitText, stripMarkdown } from '../src/render.js'
+import { charLength, effectSummary, plainSummary, progressDetail, progressLine, splitText, stripMarkdown, toolLabel } from '../src/render.js'
 
 test('splitText 每段都不超过上限且不丢内容', () => {
   const text = `${'A'.repeat(50)}\n\n${'B'.repeat(50)}\n\n${'C'.repeat(50)}`
@@ -38,7 +38,8 @@ test('progressLine 把常见工具映射成中文', () => {
 
 test('progressDetail 带上具体命令、文件与查询', () => {
   assert.equal(progressDetail('bash', '{"command":"npm test"}'), '正在执行命令：npm test')
-  assert.equal(progressDetail('read', '{"path":"src/bridge.ts"}'), '正在读取文件：src/bridge.ts')
+  assert.equal(progressDetail('read', '{"path":"src/bridge.ts"}'), '正在读取文件：bridge.ts')
+  assert.equal(progressDetail('read', '{"path":"C:\\\\Repositories\\\\C\\\\dsh-plugin-link\\\\README.md"}'), '正在读取文件：README.md')
   assert.equal(progressDetail('grep', '{"pattern":"context_token"}'), '正在搜索内容：context_token')
   assert.equal(progressDetail('bash', '{"command":"curl -H \\"Authorization: Bearer abcdefgh\\""}'), '正在执行命令：curl -H "Authorization: ***"')
   assert.equal(progressDetail('bash', 'not-json'), '正在执行命令')
@@ -56,4 +57,13 @@ test('plainSummary 在句末截断并加省略号', () => {
   const output = plainSummary(`${'甲'.repeat(400)}。尾部`, 120)
   assert.ok(charLength(output) <= 121)
   assert.ok(output.endsWith('…'))
+})
+
+test('toolLabel 与 effectSummary 描述命令产生的效果', () => {
+  assert.equal(toolLabel('bash', '{"command":"npm test"}'), 'npm test')
+  assert.equal(effectSummary('bash', '58 项通过', false), '58 项通过')
+  assert.equal(effectSummary('bash', 'line1\nline2', false), 'line1（共 2 行）')
+  assert.equal(effectSummary('read', 'a\nb\nc', false), '3 行')
+  assert.equal(effectSummary('edit', 'The file C:\\x\\README.md has been updated successfully.', false), '')
+  assert.equal(effectSummary('bash', '', true, 'permission denied'), '失败：permission denied')
 })

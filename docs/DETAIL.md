@@ -33,12 +33,13 @@
 `notify` 开启后（代码默认关闭；本仓库 `cordis.patch.yml` 已设 `enabled: true, channels: [weixin, qq]`），Bridge 监听 `session/event`：
 
 - `notify.channels` 可以同时填 `weixin`、`qq`：同一条通知会依次发到每个渠道，各渠道独立解析目标、独立计成功/失败；旧的单值 `channel` 仍兼容。
-- 侧边栏 **Link 面板 → 通知页**提供统一设置表：总开关、渠道、工具进度、完成通知、子代理通知、进度间隔。保存走 `POST /api/dsh-plugin-link/notify/config`（回环 + 同源 JSON），写入 `<DSH_HOME>/dsh-plugin-link/state.json` 并立即生效；重启时由 `applyStoredNotify` 覆盖 patch 缺省值。
+- 侧边栏 **Link 面板 → 通知页**提供统一设置表：总开关、渠道、工具进度、完成通知、子代理通知、进度间隔（5/10/15/30 秒、1/2/5/10 分钟）。保存走 `POST /api/dsh-plugin-link/notify/config`（回环 + 同源 JSON），写入 `<DSH_HOME>/dsh-plugin-link/state.json` 并立即生效；重启时由 `applyStoredNotify` 覆盖 patch 缺省值。
 
 - 只处理**非聊天来源**会话（`sessionIndex` 里没有的）；聊天来源会话本来就会把进度和回复发回聊天，不再重复通知。
 - 子代理（`session.header.origin === 'subagent'` / `delegationDepth > 0`）不逐个子代理推送：同一父会话的一批子代理只在第一个 `subagent/descriptor` 时推「🤖 子代理开始」，整批 `turn/end` 后推「✅ 子代理全部完成（累计 N 个）」；父会话进度带「子代理 N 个运行中」，完成摘要带「含 N 个子代理」。`notify.subagents` 可整体关闭。
-- `turn/start` 建状态，`assistant/message` 记录回复摘要，`tool/call` 按 `minIntervalMs` 节流推「会话名（会话 id）正在…」；进度文案会带具体命令、文件路径、查询词等（从 `tool/call.arguments` 解析，截断 80 字并遮掉常见密钥）。会话名优先取 `session/title`，没有标题时显示「未命名会话」；会话 id 用 `shortId(id, 8)` 的短形式。
-- `turn/end` 推「✅ 会话名（会话 id）已完成（用时 …）」+ 回复摘要（最多 600 字；Markdown 表格转成「列名：值；列名：值」的行，避免聊天里出现乱掉的 `|---|`）。
+- `turn/start` 建状态，`assistant/message` 记录回复摘要，`tool/call` 按 `minIntervalMs` 节流推进度；消息是多行的：`🗂 工区`（cwd 的工区名，Link 工区显示 `Link`）、`💬 会话名（短 id）`、每一步的 `#序号 ✓ / ✗ / ▶` 行，形如 `#1 ✓ 执行命令：npm test → 58 项通过`、`#2 ✓ 读取文件：README.md → 3 行`、`#3 ▶ 正在执行命令：git status`。文件路径只保留文件名，避免把本机绝对路径发进聊天；文件修改成功不转发英文结果原文。会话名优先取 `session/title`；插件加载前就已存在的标题通过 `ctx.get('sessionTitle').get(session)` 补齐，因此不会因为错过标题事件而一直显示「未命名会话」。
+- `tool/result` 记录每一步的效果：命令输出首行/行数、读取行数、修改结果、失败原因；短命令攒到下一次通知或完成消息，长命令（≥`minIntervalMs`）或失败立即补一条，避免刷屏。完成步骤在发送后移除，运行中的步骤保留到下一次通知，因此每一步都会至少出现一次。
+- `turn/end` 推「🗂 工区 / 💬 会话 / ✅ 已完成（用时 …）/ 剩余步骤（#序号、✓/✗/▶）/ 完整回复」；完整回复按渠道单条上限分片发送，不截断；Markdown 表格转成「列名：值；列名：值」的行，避免聊天里出现乱掉的 `|---|`。
 - 发送复用 `link_push` 的 peer 解析、分片与限流；失败只记一次日志，并写入 `/status` 的 `notify.lastError`，`notify.sent` / `lastAt` 可用于确认是否发出。
 
 ## 安装
@@ -113,7 +114,7 @@
 | `notify.progress` | `true` | 是否推送工具进度 |
 | `notify.completion` | `true` | 是否推送完成通知 |
 | `notify.subagents` | `true` | 是否推送子代理开始/批次完成 |
-| `notify.minIntervalMs` | `60000` | 同一会话两次进度通知的最小间隔 |
+| `notify.minIntervalMs` | `60000` | 同一会话两次进度通知的最小间隔；最小 5000，面板可选 5 / 10 / 15 / 30 秒等 |
 
 配置写在 bundle 的 `cordis.patch.yml` 里；插件不会改动 profile 的其它文件。
 

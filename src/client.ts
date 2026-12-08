@@ -771,7 +771,7 @@ window.__ModuleLoader__.load({
         setProgress(value.progress !== false)
         setCompletion(value.completion !== false)
         setSubagents(value.subagents !== false)
-        setSeconds(Math.max(30, Math.round(Number(value.minIntervalMs ?? 60000) / 1000)))
+        setSeconds(Math.max(5, Math.round(Number(value.minIntervalMs ?? 60000) / 1000)))
         setLoaded(true)
       }, [status, loaded])
 
@@ -830,7 +830,7 @@ window.__ModuleLoader__.load({
           className: 'dsh-link-input dsh-link-select',
           value: String(seconds),
           onChange: function (event: any) { setSeconds(Number(event.target.value)) },
-        }, [30, 60, 120, 300, 600].map(function (value) {
+        }, [5, 10, 15, 30, 60, 120, 300, 600].map(function (value) {
           return h('option', { key: String(value), value: String(value) }, value < 60 ? `${value} 秒` : `${value / 60} 分钟`)
         }))),
       ]))
@@ -868,7 +868,9 @@ window.__ModuleLoader__.load({
         children.push(h('div', { key: 'nochannel', className: 'dsh-link-note dsh-link-note--warn' }, '至少选择一个推送渠道才能保存。'))
       }
       if (seconds < 120 && selected.indexOf('weixin') >= 0) {
-        children.push(h('div', { key: 'interval-warn', className: 'dsh-link-note dsh-link-note--warn' }, '微信 iLink 低频限制明显，30 秒的进度间隔容易触发限流；建议调到 2 分钟以上。'))
+        children.push(h('div', { key: 'interval-warn', className: 'dsh-link-note dsh-link-note--warn' }, seconds < 30
+          ? '5–15 秒的进度间隔非常频繁；微信每个 token 只有约 10 条额度，几轮就会耗尽。建议只在短任务或 QQ 渠道使用。'
+          : '微信 iLink 低频限制明显，30 秒的进度间隔容易触发限流；建议调到 2 分钟以上。'))
       }
       if (message !== null) {
         children.push(h('div', { key: 'msg', className: `dsh-link-note dsh-link-note--${message.tone}` }, message.text))

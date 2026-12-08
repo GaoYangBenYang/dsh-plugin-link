@@ -102,6 +102,12 @@ function clipDetail(value: string, max = 80): string {
   return charLength(clean) <= max ? clean : `${takeCodePoints(clean, max)}…`
 }
 
+/** 只显示路径最后一段，避免把本机绝对路径发进聊天。 */
+function displayPath(value: string): string {
+  const parts = String(value ?? '').split(/[\\/]/).filter(Boolean)
+  return parts.length === 0 ? String(value ?? '') : parts[parts.length - 1]
+}
+
 function sanitizeDetail(value: string): string {
   return String(value ?? '')
     .replace(/\bAuthorization\s*:\s*Bearer\s+[^\s"]+/gi, 'Authorization: ***')
@@ -111,11 +117,16 @@ function sanitizeDetail(value: string): string {
 }
 
 /** 进度提示带上具体命令/文件/查询，而不是只报工具类别。 */
-export function progressDetail(toolName: string, argumentsJson: string): string {
+interface ResolvedToolDetail {
+  base: string
+  detail: string
+}
+
+function resolveToolDetail(toolName: string, argumentsJson: string): ResolvedToolDetail {
   const name = String(toolName ?? '')
   const base = progressLine(name)
   const args = parseToolArguments(argumentsJson)
-  if (args === undefined) return base
+  if (args === undefined) return { base, detail: '' }
   const lower = name.toLowerCase()
   const command = firstString(args, ['command', 'cmd', 'script', 'commandLine', 'command_line'])
   const path = firstString(args, ['path', 'file_path', 'filePath', 'file', 'filename', 'target'])
@@ -124,15 +135,51 @@ export function progressDetail(toolName: string, argumentsJson: string): string 
   const description = firstString(args, ['description', 'label', 'summary'])
   let detail: string | undefined
   if (/^(bash|pwsh|shell|terminal|exec)/i.test(lower)) detail = command
-  else if (/^(read|view|open|write|edit|apply_patch|create)/i.test(lower)) detail = path
+  else if (/^(read|view|open|write|edit|apply_patch|create)/i.test(lower)) detail = path === undefined ? undefined : displayPath(path)
   else if (/^(grep|search|find)/i.test(lower)) detail = pattern
   else if (/^(glob|list|ls)/i.test(lower)) detail = pattern ?? path
   else if (/^(web_search|search_web)/i.test(lower)) detail = pattern
   else if (/^(web_fetch|fetch)/i.test(lower)) detail = url
   else if (/^(task|subagent|workflow)/i.test(lower)) detail = description
   else detail = command ?? path ?? pattern ?? url
-  if (detail === undefined || detail.trim() === '') return base
-  return `${base}：${clipDetail(sanitizeDetail(detail))}`
+  if (detail === undefined || detail.trim() === '') return { base, detail: '' }
+  return { base, detail: clipDetail(sanitizeDetail(detail)) }
+}
+
+/** 进度文案：类别 + 具体命令/文件/查询。 */
+export function progressDetail(toolName: string, argumentsJson: string): string {
+  const resolved = resolveToolDetail(toolName, argumentsJson)
+  return resolved.detail === '' ? resolved.base : `${resolved.base}：${resolved.detail}`
+}
+
+/** 命令/文件/查询的可读标签，用于「效果」行。 */
+export function toolLabel(toolName: string, argumentsJson: string): string {
+  const resolved = resolveToolDetail(toolName, argumentsJson)
+  return resolved.detail === '' ? String(toolName ?? '') || resolved.base : resolved.detail
+}
+
+/** 工具结果的简短效果：成功给结果摘要，失败给原因。 */
+export function effectSummary(toolName: string, resultText: string, isError: boolean, reason = ''): string {
+  const name = String(toolName ?? '')
+  const lower = name.toLowerCase()
+  const lines = String(resultText ?? '')
+    .split('\n')
+    .map(line => stripMarkdown(line).trim())
+    .filter(line => line !== '')
+  const first = clipDetail(sanitizeDetail(lines[0] ?? ''), 60)
+  if (isError) return `失败：${clipDetail(sanitizeDetail(reason || first || '工具返回错误'), 60)}`
+  if (/^(read|view|open)/i.test(lower)) return lines.length > 0 ? `${lines.length} 行` : ''
+  // 文件修改的原始结果常是英文长句，不原样转发；✓ 本身已经说明成功。
+  if (/^(write|edit|apply_patch|create)/i.test(lower)) return ''
+  if (/^(grep|search|find)/i.test(lower)) return lines.length > 0 ? `匹配 ${lines.length} 行` : '无匹配'
+  if (/^(glob|list|ls)/i.test(lower)) return lines.length > 0 ? `列出 ${lines.length} 项` : ''
+  if (/^(bash|pwsh|shell|terminal|exec)/i.test(lower)) {
+    if (lines.length === 0) return '无输出'
+    return lines.length > 1 ? `${first}（共 ${lines.length} 行）` : first
+  }
+  if (/^(web_search|search_web)/i.test(lower)) return ''
+  if (/^(web_fetch|fetch)/i.test(lower)) return ''
+  return ''
 }
 
 function takeCodePoints(text: string, limit: number): string {

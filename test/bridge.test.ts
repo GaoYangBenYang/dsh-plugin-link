@@ -65,11 +65,13 @@ function createHarness({
   channels,
   config: overrides = {},
   resolveSessionTarget,
+  resolveSessionTitle,
 }: {
   channel?: ChannelName
   channels?: ChannelName[]
   config?: Record<string, unknown>
   resolveSessionTarget?: () => Promise<SessionCreationTarget | undefined>
+  resolveSessionTitle?: (session: { id: string }) => string | undefined
 } = {}): Harness {
   const listeners = new Map<string, Array<(...args: any[]) => any>>()
   const listenerOptions = new Map<string, Array<{ prepend?: boolean; global?: boolean }>>()
@@ -138,6 +140,7 @@ function createHarness({
     security: new Security(config, store, () => {}),
     log: () => {},
     ...(resolveSessionTarget === undefined ? {} : { resolveSessionTarget }),
+    ...(resolveSessionTitle === undefined ? {} : { resolveSessionTitle }),
   })
   const adapter = new FakeAdapter(channel)
   const adapters = new Map<ChannelName, FakeAdapter>()
@@ -385,9 +388,96 @@ test('自动通知：本机会话的进度与完成会推到已授权 peer', asy
   harness.emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
 
   await waitFor(() => harness.sent.some(text => text.includes('已完成')))
-  assert.ok(harness.sent.some(text => text.includes('未命名会话（') && text.includes('）正在执行命令：npm test')))
+  assert.ok(harness.sent.some(text => text.includes('工区：') && text.includes('会话：未命名会话（') && text.includes('▶ 正在执行命令：npm test')))
   assert.ok(harness.sent.some(text => text.includes('已完成') && text.includes('项：井头；结果：15 口井')))
   assert.ok(harness.sent.every(text => !text.includes('|---')))
+})
+
+test('自动通知：完成消息逐步列出每一步的命令与效果', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } }, notify: { enabled: true } } })
+  harness.peers['weixin:bot:dm'] = { sessionId: 'session-chat', contextToken: 'ctx-1', peerKind: 'private', peerId: 'u1', userId: 'u1' }
+  const session = { id: 'session-local' }
+
+  harness.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', session, { type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'bash', arguments: '{"command":"npm test"}' } })
+  harness.emit('session/event', session, {
+    type: 'tool/result',
+    data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: '58 项通过' }], isError: false } },
+  })
+  harness.emit('session/event', session, { type: 'tool/call', data: { turn: 1, step: 2, callId: 'call-2', name: 'read', arguments: '{"path":"README.md"}' } })
+  harness.emit('session/event', session, {
+    type: 'tool/result',
+    data: { turn: 1, step: 2, message: { role: 'tool', toolCallId: 'call-2', content: [{ type: 'text', text: 'a\nb' }], isError: false } },
+  })
+  harness.emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
+
+  await waitFor(() => {
+    const all = harness.sent.join('\n')
+    return all.includes('#1 ✓ 执行命令：npm test → 58 项通过') && all.includes('#2 ✓ 读取文件：README.md → 2 行')
+  })
+})
+
+test('自动通知：会话标题早于 turn/start 到达时也会带上', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } }, notify: { enabled: true } } })
+  harness.peers['weixin:bot:dm'] = { sessionId: 'session-chat', contextToken: 'ctx-1', peerKind: 'private', peerId: 'u1', userId: 'u1' }
+  const session = { id: 'session-titled' }
+
+  harness.emit('session/event', session, { type: 'session/title', data: { title: '导入井头数据' } })
+  harness.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', session, { type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'bash', arguments: '{"command":"npm test"}' } })
+
+  await waitFor(() => harness.sent.some(text => text.includes('会话：导入井头数据（')))
+})
+
+test('自动通知：插件加载前已有的会话标题通过 sessionTitle 服务补齐', async () => {
+  const harness = createHarness({
+    config: { security: { owners: { weixin: ['u1'] } }, notify: { enabled: true } },
+    resolveSessionTitle: () => '历史导入任务',
+  })
+  harness.peers['weixin:bot:dm'] = { sessionId: 'session-chat', contextToken: 'ctx-1', peerKind: 'private', peerId: 'u1', userId: 'u1' }
+  const session = { id: 'session-old' }
+
+  harness.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', session, { type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'bash', arguments: '{"command":"npm test"}' } })
+
+  await waitFor(() => harness.sent.some(text => text.includes('会话：历史导入任务（')))
+})
+
+test('自动通知：完成消息完整发送长回答（按渠道上限分片）', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } }, notify: { enabled: true } } })
+  harness.peers['weixin:bot:dm'] = { sessionId: 'session-chat', contextToken: 'ctx-1', peerKind: 'private', peerId: 'u1', userId: 'u1' }
+  const session = { id: 'session-local' }
+  const answer = '第'.repeat(250)
+
+  harness.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', session, { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: '前半段。' }] } } })
+  harness.emit('session/event', session, { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: answer }] } } })
+  harness.emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
+
+  await waitFor(() => {
+    const all = harness.sent.join('')
+    return all.includes('前半段。') && all.includes(answer)
+  })
+})
+
+test('自动通知：工具结果会带出命令效果', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } }, notify: { enabled: true } } })
+  harness.peers['weixin:bot:dm'] = { sessionId: 'session-chat', contextToken: 'ctx-1', peerKind: 'private', peerId: 'u1', userId: 'u1' }
+  const session = { id: 'session-local' }
+
+  harness.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', session, { type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'bash', arguments: '{"command":"npm test"}' } })
+  harness.emit('session/event', session, {
+    type: 'tool/result',
+    data: {
+      turn: 1,
+      step: 1,
+      message: { role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: '58 项通过' }], isError: false },
+    },
+  })
+  harness.emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
+
+  await waitFor(() => harness.sent.some(text => text.includes('#1 ✓ 执行命令：npm test → 58 项通过')))
 })
 
 test('自动通知：子代理按批次报开始/全部完成，父会话进度带运行中数量', async () => {
