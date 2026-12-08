@@ -175,6 +175,7 @@ export function applyPlugin(ctx: DshContext, rawConfig: unknown): () => void {
     store,
     security,
     listAdapters: () => bridge.listAdapters(),
+    getNotify: () => bridge.notifyStats(),
     startedAt: Date.now(),
     qrPath,
   })

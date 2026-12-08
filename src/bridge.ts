@@ -59,6 +59,22 @@ interface Interaction {
   parse: (answer: string) => unknown
 }
 
+/** 非聊天会话的自动通知状态。 */
+interface SessionNotifyState {
+  turn: number
+  startedAt: number
+  lastProgressAt: number
+  lastText: string
+  title: string | undefined
+  completionTurn: number | undefined
+  /** 子代理会话只发生命周期通知，不单独推进度。 */
+  subagent: boolean
+  parentId: string | undefined
+  /** 子代理 descriptor 里的任务标签。 */
+  label: string | undefined
+  startNotified: boolean
+}
+
 interface PeerState {
   key: string
   channel: ChannelName
@@ -126,6 +142,13 @@ function matchesPeer(record: PeerRecord, query: string): boolean {
   })
 }
 
+/** 把助手回复压成一行摘要，供完成通知使用。 */
+function snippet(text: string, max: number): string {
+  const clean = stripMarkdown(String(text ?? '')).replace(/\s+/g, ' ').trim()
+  if (clean === '') return ''
+  return clean.length <= max ? clean : `${clean.slice(0, max)}…`
+}
+
 export class Bridge {
   private readonly adapters = new Map<ChannelName, ChannelAdapter>()
   private readonly states = new Map<string, PeerState>()
@@ -135,6 +158,16 @@ export class Bridge {
   private readonly startedAt = Date.now()
   /** 主动推送的限流时间戳，按 peer 键记录。 */
   private readonly pushRate = new Map<string, number[]>()
+  /** 非聊天会话的进度/完成通知状态。 */
+  private readonly notifyStates = new Map<string, SessionNotifyState>()
+  /** 父会话 → 正在运行的子代理 id 集合。 */
+  private readonly activeSubagents = new Map<string, Set<string>>()
+  /** 父会话本轮累计启动的子代理数。 */
+  private readonly parentSubagentTotals = new Map<string, number>()
+  private notifyErrorLogged = false
+  private notifySent = 0
+  private notifyLastAt = 0
+  private notifyLastError: string | undefined
   private disposed = false
 
   constructor(private readonly options: BridgeOptions) {}
@@ -542,7 +575,10 @@ export class Bridge {
   private onSessionEvent(session: SessionLike, event: SessionEventLike): void {
     if (this.disposed) return
     const key = this.sessionIndex.get(session.id)
-    if (key === undefined) return
+    if (key === undefined) {
+      this.onLocalSessionEvent(session, event)
+      return
+    }
     const state = this.states.get(key)
     const pending = state?.pending
     if (state === undefined || pending === undefined || pending.sessionId !== session.id) return
@@ -583,6 +619,178 @@ export class Bridge {
       }
       default:
         break
+    }
+  }
+
+  /** 本机会话（非聊天来源）的自动进度/完成通知。 */
+  private onLocalSessionEvent(session: SessionLike, event: SessionEventLike): void {
+    const notify = this.config.notify
+    if (!notify.enabled) return
+    const header = session.header
+    const isSubagent = header?.origin === 'subagent' || (header?.delegationDepth ?? 0) > 0
+    if (isSubagent && !notify.subagents) return
+    const type = String(event.type ?? '')
+    let state = this.notifyStates.get(session.id)
+    if (type === 'turn/start') {
+      state = {
+        turn: Number(event.data?.turn) || 0,
+        startedAt: Date.now(),
+        lastProgressAt: 0,
+        lastText: '',
+        title: state?.title,
+        completionTurn: undefined,
+        subagent: isSubagent,
+        parentId: state?.parentId ?? header?.parentSession,
+        label: state?.label,
+        startNotified: state?.startNotified ?? false,
+      }
+      this.notifyStates.set(session.id, state)
+      if (!isSubagent) this.parentSubagentTotals.set(session.id, 0)
+      return
+    }
+    if (type === 'subagent/descriptor') {
+      if (state === undefined) {
+        state = {
+          turn: 0,
+          startedAt: Date.now(),
+          lastProgressAt: 0,
+          lastText: '',
+          title: undefined,
+          completionTurn: undefined,
+          subagent: true,
+          parentId: header?.parentSession,
+          label: undefined,
+          startNotified: false,
+        }
+        this.notifyStates.set(session.id, state)
+      }
+      const label = typeof event.data?.label === 'string' ? event.data.label.trim() : ''
+      if (label !== '') state.label = label
+      this.startSubagent(session, state)
+      return
+    }
+    if (state === undefined) return
+    if (type === 'session/title') {
+      const title = typeof event.data?.title === 'string' ? event.data.title.trim() : ''
+      if (title !== '') state.title = title
+      return
+    }
+    if (type === 'assistant/message') {
+      const blocks = (event.data?.message?.content ?? []) as Array<{ type?: string; text?: string }>
+      const text = blocks.filter(block => block.type === 'text').map(block => block.text ?? '').join('')
+      if (text !== '') state.lastText = text
+      return
+    }
+    if (state.subagent) {
+      if (type === 'turn/end') this.finishSubagent(session, state, event)
+      return
+    }
+    if (type === 'tool/call' && notify.progress) {
+      const now = Date.now()
+      if (now - state.lastProgressAt < notify.minIntervalMs) return
+      const name = String(event.data?.name ?? '')
+      if (name === '') return
+      state.lastProgressAt = now
+      const active = this.activeSubagents.get(session.id)?.size ?? 0
+      const suffix = active > 0 ? ` · 子代理 ${active} 个运行中` : ''
+      void this.notify(`⏳ ${progressLine(name)} · 会话 ${this.notifyLabel(session, state)}${suffix}`)
+      return
+    }
+    if (type === 'turn/end' && notify.completion) {
+      const turn = Number(event.data?.turn) || state.turn
+      if (state.completionTurn === turn) return
+      state.completionTurn = turn
+      const elapsed = state.startedAt > 0 ? Date.now() - state.startedAt : 0
+      const time = elapsed > 0 ? `（用时 ${formatDuration(elapsed)}）` : ''
+      const total = this.parentSubagentTotals.get(session.id) ?? 0
+      const extra = total > 0 ? `，含 ${total} 个子代理` : ''
+      const detail = snippet(state.lastText, 180)
+      void this.notify(`✅ 会话 ${this.notifyLabel(session, state)} 已完成${time}${extra}${detail === '' ? '' : `\n${detail}`}`)
+      this.notifyStates.delete(session.id)
+      this.parentSubagentTotals.delete(session.id)
+    }
+  }
+
+  private startSubagent(session: SessionLike, state: SessionNotifyState): void {
+    if (state.startNotified) return
+    state.startNotified = true
+    if (state.parentId === undefined) return
+    const active = this.activeSubagents.get(state.parentId) ?? new Set<string>()
+    const first = active.size === 0
+    active.add(session.id)
+    this.activeSubagents.set(state.parentId, active)
+    this.parentSubagentTotals.set(state.parentId, (this.parentSubagentTotals.get(state.parentId) ?? 0) + 1)
+    // 同一批子代理只报一次开始，避免一次 fan-out 把微信低频额度打满。
+    if (first) void this.notify(`🤖 子代理开始：${this.notifyLabel(session, state)}（父 ${this.sessionLabel(state.parentId)}）`)
+  }
+
+  private finishSubagent(session: SessionLike, state: SessionNotifyState, event: SessionEventLike): void {
+    const turn = Number(event.data?.turn) || state.turn
+    if (state.completionTurn === turn) return
+    state.completionTurn = turn
+    let batchDone = false
+    if (state.parentId !== undefined) {
+      const active = this.activeSubagents.get(state.parentId)
+      active?.delete(session.id)
+      batchDone = active === undefined || active.size === 0
+      if (batchDone) this.activeSubagents.delete(state.parentId)
+    }
+    // 批次里最后一个结束才报完成，中间的子代理不单独发消息。
+    if (batchDone && state.parentId !== undefined) {
+      const total = this.parentSubagentTotals.get(state.parentId) ?? 0
+      void this.notify(`✅ 子代理全部完成（累计 ${total} 个）· 父 ${this.sessionLabel(state.parentId)}`)
+    }
+    this.notifyStates.delete(session.id)
+  }
+
+  private notifyLabel(session: SessionLike, state: SessionNotifyState): string {
+    const label = state.label ?? state.title ?? ''
+    if (label !== '') return label.length > 24 ? `${label.slice(0, 24)}…` : label
+    return shortId(session.id, 6)
+  }
+
+  /** 父会话/子代理的可读标识：聊天 peer 用用户名，否则用标题或短 id。 */
+  private sessionLabel(sessionId: string | undefined): string {
+    if (sessionId === undefined) return '未知'
+    const key = this.sessionIndex.get(sessionId)
+    const chat = key === undefined ? undefined : this.states.get(key)
+    if (chat?.userName !== undefined && chat.userName !== '') return chat.userName
+    const state = this.notifyStates.get(sessionId)
+    if (state !== undefined) return this.notifyLabel({ id: sessionId }, state)
+    return shortId(sessionId, 6)
+  }
+
+  /** 自动通知的发送计数，供 /status 展示。 */
+  notifyStats(): { sent: number; lastAt: number; lastError?: string; activeSubagents: number } {
+    let activeSubagents = 0
+    for (const active of this.activeSubagents.values()) activeSubagents += active.size
+    return {
+      sent: this.notifySent,
+      lastAt: this.notifyLastAt,
+      ...(this.notifyLastError === undefined ? {} : { lastError: this.notifyLastError }),
+      activeSubagents,
+    }
+  }
+
+  /** 自动通知失败只记一次，避免没有 peer / token 时刷日志。 */
+  private async notify(text: string): Promise<void> {
+    const notify = this.config.notify
+    if (!notify.enabled) return
+    try {
+      await this.push({
+        channel: notify.channel,
+        ...(notify.peer === '' ? {} : { peer: notify.peer }),
+        text,
+      })
+      this.notifySent += 1
+      this.notifyLastAt = Date.now()
+      this.notifyLastError = undefined
+      this.notifyErrorLogged = false
+    } catch (error) {
+      this.notifyLastError = (error as Error).message
+      if (this.notifyErrorLogged) return
+      this.notifyErrorLogged = true
+      this.log(`自动通知发送失败：${(error as Error).message}`)
     }
   }
 

@@ -5,7 +5,7 @@
  * 一份可预测的配置；不依赖 schemastery，保持零运行时依赖。
  */
 
-import type { ChannelName, LinkConfig, QqOfficialConfig, SecurityConfig, WeixinConfig } from './types.js'
+import type { ChannelName, LinkConfig, NotifyConfig, QqOfficialConfig, SecurityConfig, WeixinConfig } from './types.js'
 
 const CHANNELS: ChannelName[] = ['weixin', 'qq']
 
@@ -23,6 +23,16 @@ const DEFAULT_CONFIG: LinkConfig = {
   approvalTimeoutMs: 120_000,
   questionTimeoutMs: 300_000,
   progress: true,
+  notify: {
+    enabled: false,
+    channel: 'weixin',
+    // 空 peer 表示该渠道只有一个已授权私聊对象时自动使用。
+    peer: '',
+    progress: true,
+    completion: true,
+    subagents: true,
+    minIntervalMs: 60_000,
+  },
   weixin: {
     enabled: true,
     baseUrl: 'https://ilinkai.weixin.qq.com',
@@ -125,6 +135,7 @@ export function normalizeConfig(raw: unknown): LinkConfig {
   config.weixin = normalizeWeixin(config.weixin)
   config.qq = normalizeQq(config.qq)
   config.security = normalizeSecurity(config.security as unknown as Record<string, unknown>)
+  config.notify = normalizeNotify(config.notify as unknown as Record<string, unknown>)
 
   // 环境变量只在配置留空时生效，便于不把密钥写进配置文件。
   if (config.weixin.token === '') config.weixin.token = String(process.env.DSH_LINK_WEIXIN_TOKEN ?? process.env.DSH_CLAW_WEIXIN_TOKEN ?? '').trim()
@@ -169,6 +180,18 @@ function normalizeSecurity(section: Record<string, unknown>): SecurityConfig {
     privateMode: oneOf(section.privateMode, ['allowlist', 'open', 'disabled'] as const, 'allowlist'),
     groupMode: oneOf(section.groupMode, ['allowlist', 'open'] as const, 'allowlist'),
     pairing: section.pairing !== false,
+  }
+}
+
+function normalizeNotify(section: Record<string, unknown>): NotifyConfig {
+  return {
+    enabled: section.enabled === true,
+    channel: oneOf(section.channel, CHANNELS, 'weixin'),
+    peer: String(section.peer ?? '').trim(),
+    progress: section.progress !== false,
+    completion: section.completion !== false,
+    subagents: section.subagents !== false,
+    minIntervalMs: positiveInt(section.minIntervalMs, DEFAULT_CONFIG.notify.minIntervalMs, { min: 5000, max: 600_000 }),
   }
 }
 

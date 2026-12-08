@@ -13,6 +13,7 @@
 - 长回答自动分片，发送限流。
 - 状态面板：侧边栏底部的 Link 入口，展示微信二维码与连接状态、QQ 配置情况、权限与规模。
 - 主动推送：注册 Host 工具 `link_push`，本地任意会话都能把进度/提醒主动发到微信或 QQ，不依赖入站消息。
+- 自动通知：本机任意非聊天来源、非子代理的 DSH 会话在工具执行和回合结束时，自动推进度与完成摘要到聊天。
 
 ## 主动推送
 
@@ -26,6 +27,16 @@
 - 微信：必须带目标会话最近一次入站消息的 `context_token`（否则直接拒绝），iLink 私聊有低频限制。
 - QQ：没有回复上下文时按主动消息发送，受开放平台主动消息配额限制；超出会失败。
 - 发送复用 `maxChars` 分片与 `perMinute` 限流；只发已授权的私聊对象（owner / 白名单），不支持群发；`contextToken` 只落状态文件，不打印、不出现在状态响应里。
+
+## 自动进度/完成通知
+
+`notify` 开启后（代码默认关闭；本仓库 `cordis.patch.yml` 已设 `enabled: true, channel: weixin`），Bridge 监听 `session/event`：
+
+- 只处理**非聊天来源**会话（`sessionIndex` 里没有的）；聊天来源会话本来就会把进度和回复发回聊天，不再重复通知。
+- 子代理（`session.header.origin === 'subagent'` / `delegationDepth > 0`）不逐个子代理推送：同一父会话的一批子代理只在第一个 `subagent/descriptor` 时推「🤖 子代理开始」，整批 `turn/end` 后推「✅ 子代理全部完成（累计 N 个）」；父会话进度带「子代理 N 个运行中」，完成摘要带「含 N 个子代理」。`notify.subagents` 可整体关闭。
+- `turn/start` 建状态，`assistant/message` 记录回复摘要，`tool/call` 按 `minIntervalMs` 节流推「⏳ … · 会话 …」。
+- `turn/end` 推「✅ 会话 … 已完成（用时 …）」+ 回复前 180 字；没有标题时用 session id 的短形式。
+- 发送复用 `link_push` 的 peer 解析、分片与限流；失败只记一次日志，并写入 `/status` 的 `notify.lastError`，`notify.sent` / `lastAt` 可用于确认是否发出。
 
 ## 安装
 
@@ -93,6 +104,13 @@
 | `security.privateAllow` | 空 | 私聊白名单 |
 | `security.groupAllow` | 空 | 群白名单 |
 | `security.pairing` | `true` | 是否允许陌生人生成配对码 |
+| `notify.enabled` | `false` | 自动进度/完成通知；本仓库 patch 里开着 |
+| `notify.channel` | `weixin` | 通知渠道 |
+| `notify.peer` | 空 | 目标 peer；空表示自动使用该渠道唯一的已授权私聊对象 |
+| `notify.progress` | `true` | 是否推送工具进度 |
+| `notify.completion` | `true` | 是否推送完成通知 |
+| `notify.subagents` | `true` | 是否推送子代理开始/批次完成 |
+| `notify.minIntervalMs` | `60000` | 同一会话两次进度通知的最小间隔 |
 
 配置写在 bundle 的 `cordis.patch.yml` 里；插件不会改动 profile 的其它文件。
 
@@ -115,6 +133,8 @@
 - 已通过：默认启动时自动创建 `<DSH_HOME>/link` 目录并在 `workspace.json` 注册标题为 `Link` 的工作区；`cwd` 非空时不自动建区；宿主缺少 `workspaceRegistry` 时回退默认目录。
 - 已通过（机器侧）：新会话改用 `workspaceId` 创建，DSH 自动设置 cwd 并 `attachSession`；启动时还会把已映射的 peer 会话补挂进 Link。2026-12-08 实测 Link 分组的 `sessionIds` 已包含新建会话。
 - 已通过：`link_push` 主动推送（2026-12-08）：微信（`context_token` 持久化）与 QQ（主动消息）均由本地会话调用后确认收到；QQ 主动消息仍受开放平台配额限制。
+- 已通过：自动完成通知（2026-12-08）：定时触发的一次性会话跑完一轮后，微信收到完成摘要；`/status` 的 `notify.sent` 同步递增。
+- 已通过：子代理批次通知（2026-12-08）——先让目标发一条消息刷新 `context_token`，随后收到「🤖 子代理开始」与「✅ 子代理全部完成（累计 1 个）」两条。
 - 待真机确认：审批/提问的 answerer 改为 `prepend + global` 注册，先于桌面客户端的转发 answerer——此前桌面先 claim，微信/QQ 收不到提示；改动后尚未由用户实测通过。审批回复现接受允许/同意/批准并容忍标点，无关消息会提示而不是误判为拒绝。
 - 未验证：面板重置二维码/保存 QQ 配置后的真实链路（会改动登录态与凭据，留给用户操作）；长回答（超过单条上限）真实分片后能否完整到达手机；扫码遇 `need_verifycode` 的交互；QQ 官方 Bot 的真实 Token 换取、WebSocket 握手与收发。
 
@@ -125,6 +145,8 @@
 - Link 工区默认开启：删除该分组后下次启动会重建；目录被删时每次建会话前会补建。不需要时把 `autoWorkspace` 设为 `false`。
 - 微信主动推送依赖最近一次入站消息的 `context_token`：长期不互动或 token 失效后需要对方再发一条消息；iLink 私聊有低频限制。
 - QQ 主动消息受开放平台配额限制，超出会失败。
+- 自动通知默认关闭；聊天来源会话不重复通知，子代理按批次聚合；没有已授权 peer / `context_token` 时发送失败并写入 `/status` 的 `notify.lastError`。
+- 微信 iLink 私聊有低频限制：短时间连续发送会被限流（`ret -2`），通知已聚合但仍可能遇到；持续失败时让对方发一条消息刷新 `context_token` 再试。
 - 空白会话在侧边栏默认不显示（DSH 只显示有消息的会话）：`/new` 后插件已建好会话并归入 Link，但要等第一条消息或在该会话里发消息后才会出现行。
 - 2026-12-07 17:13 出现一次入站消息未到达适配器（手机显示已发送，映射与会话都没有记录）；重启适配器后恢复正常，原因未定位。`/status` 已带 `lastPollAt` / `pollCount`：复现时若两个值停更，说明长轮询停摆；若仍在推进，则要查 `to_user_id` 过滤与平台投递。
 - 私聊的会话映射键是 `channel:account:dm`，不含用户 ID。微信只有一个授权用户时无影响，但 QQ 多个 openid 私聊会共用同一个 DSH 会话，后续要改成按人映射并做旧键迁移。

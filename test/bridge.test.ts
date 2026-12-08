@@ -365,6 +365,76 @@ test('结构化提问转发到聊天，回复序号后返回答案', async () =>
   assert.equal(resolved.answers[0]?.selected[0], '武汉')
 })
 
+test('自动通知：本机会话的进度与完成会推到已授权 peer', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } }, notify: { enabled: true } } })
+  harness.peers['weixin:bot:dm'] = { sessionId: 'session-chat', contextToken: 'ctx-1', peerKind: 'private', peerId: 'u1', userId: 'u1' }
+  const session = { id: 'session-local' }
+
+  harness.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', session, { type: 'tool/call', data: { name: 'bash' } })
+  harness.emit('session/event', session, { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: '构建完成' }] } } })
+  harness.emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
+
+  await waitFor(() => harness.sent.some(text => text.includes('已完成')))
+  assert.ok(harness.sent.some(text => text.includes('正在执行命令') && text.includes('会话')))
+  assert.ok(harness.sent.some(text => text.includes('已完成') && text.includes('构建完成')))
+})
+
+test('自动通知：子代理按批次报开始/全部完成，父会话进度带运行中数量', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } }, notify: { enabled: true } } })
+  harness.peers['weixin:bot:dm'] = { sessionId: 'session-chat', contextToken: 'ctx-1', peerKind: 'private', peerId: 'u1', userId: 'u1' }
+  const parent = { id: 'session-parent' }
+  const child1 = { id: 'session-child-1', header: { origin: 'subagent' as const, parentSession: 'session-parent' } }
+  const child2 = { id: 'session-child-2', header: { origin: 'subagent' as const, parentSession: 'session-parent' } }
+
+  harness.emit('session/event', parent, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', child1, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', child1, { type: 'subagent/descriptor', data: { label: '调研通知设计' } })
+  await waitFor(() => harness.sent.some(text => text.includes('子代理开始') && text.includes('调研通知设计')))
+
+  harness.emit('session/event', child2, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', child2, { type: 'subagent/descriptor', data: { label: '整理文档' } })
+  await tick(40)
+  assert.equal(harness.sent.filter(text => text.includes('子代理开始')).length, 1)
+
+  harness.emit('session/event', parent, { type: 'tool/call', data: { name: 'bash' } })
+  await waitFor(() => harness.sent.some(text => text.includes('子代理 2 个运行中')))
+
+  harness.emit('session/event', child1, { type: 'turn/end', data: { turn: 1 } })
+  await tick(40)
+  assert.equal(harness.sent.filter(text => text.includes('子代理全部完成')).length, 0)
+
+  harness.emit('session/event', child2, { type: 'turn/end', data: { turn: 1 } })
+  await waitFor(() => harness.sent.some(text => text.includes('子代理全部完成（累计 2 个）')))
+
+  harness.emit('session/event', parent, { type: 'turn/end', data: { turn: 1 } })
+  await waitFor(() => harness.sent.some(text => text.includes('已完成') && text.includes('含 2 个子代理')))
+})
+
+test('notify.subagents 关闭时子代理不推送', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } }, notify: { enabled: true, subagents: false } } })
+  harness.peers['weixin:bot:dm'] = { sessionId: 'session-chat', contextToken: 'ctx-1', peerKind: 'private', peerId: 'u1', userId: 'u1' }
+  const child = { id: 'session-sub', header: { origin: 'subagent' as const, parentSession: 'session-parent' } }
+
+  harness.emit('session/event', child, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', child, { type: 'subagent/descriptor', data: { label: '不推' } })
+  harness.emit('session/event', child, { type: 'turn/end', data: { turn: 1 } })
+  await tick(60)
+  assert.equal(harness.sent.length, 0)
+})
+
+test('自动通知默认关闭', async () => {
+  const harness = createHarness({ config: { security: { owners: { weixin: ['u1'] } } } })
+  harness.peers['weixin:bot:dm'] = { sessionId: 'session-chat', contextToken: 'ctx-1', peerKind: 'private', peerId: 'u1', userId: 'u1' }
+  const session = { id: 'session-local' }
+
+  harness.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+  harness.emit('session/event', session, { type: 'tool/call', data: { name: 'bash' } })
+  harness.emit('session/event', session, { type: 'turn/end', data: { turn: 1 } })
+  await tick(60)
+  assert.equal(harness.sent.length, 0)
+})
+
 test('新建会话使用 workspaceId 让 DSH 自动挂接工作区', async () => {
   const harness = createHarness({
     config: { security: { owners: { weixin: ['u1'] } } },

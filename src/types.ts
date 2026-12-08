@@ -131,8 +131,16 @@ export interface SessionEventLike {
   data?: Record<string, any>
 }
 
+export interface SessionHeaderLike {
+  readonly cwd?: string
+  readonly origin?: 'subagent'
+  readonly parentSession?: string
+  readonly delegationDepth?: number
+}
+
 export interface SessionLike {
   id: string
+  header?: SessionHeaderLike
 }
 
 export interface ApprovalRequestLike {
@@ -233,6 +241,20 @@ export interface SecurityConfig {
   pairing: boolean
 }
 
+/** 自动进度/完成通知：把本机各个 DSH 会话的动静推到聊天。 */
+export interface NotifyConfig {
+  enabled: boolean
+  channel: ChannelName
+  /** 目标 peer；空表示该渠道只有一个已授权私聊对象时自动使用。 */
+  peer: string
+  progress: boolean
+  completion: boolean
+  /** 是否推送子代理的开始/完成。 */
+  subagents: boolean
+  /** 同一会话两次进度通知的最小间隔。 */
+  minIntervalMs: number
+}
+
 export interface LinkConfig {
   cwd: string
   /** 自动创建并复用 <DSH_HOME>/link 的 Link 工作区，把新建会话归入该分组。 */
@@ -248,6 +270,7 @@ export interface LinkConfig {
   weixin: WeixinConfig
   qq: QqOfficialConfig
   security: SecurityConfig
+  notify: NotifyConfig
 }
 
 // ---------------------------------------------------------------------------

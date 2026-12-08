@@ -64,6 +64,13 @@ export interface StatusReport {
     available: boolean
     updatedAt: number | null
   }
+  notify: {
+    enabled: boolean
+    sent: number
+    lastAt: number | null
+    lastError: string | null
+    activeSubagents: number
+  }
 }
 
 export interface StatusInput {
@@ -74,6 +81,8 @@ export interface StatusInput {
   listAdapters: () => ChannelAdapter[]
   startedAt: number
   qrPath: string
+  /** 自动通知的发送统计（可选，测试桩可省略）。 */
+  getNotify?: () => { sent: number; lastAt: number; lastError?: string; activeSubagents: number }
 }
 
 export interface StatusHooks {
@@ -104,6 +113,7 @@ export function buildStatusReport(input: StatusInput): StatusReport {
     ...security.allowList('owners', 'weixin'),
     ...security.allowList('owners', 'qq'),
   ]).size
+  const notifyStats = input.getNotify?.()
 
   return {
     ok: true,
@@ -139,6 +149,13 @@ export function buildStatusReport(input: StatusInput): StatusReport {
     qr: {
       available: qrUpdatedAt !== null,
       updatedAt: qrUpdatedAt,
+    },
+    notify: {
+      enabled: config.notify.enabled,
+      sent: notifyStats?.sent ?? 0,
+      lastAt: notifyStats !== undefined && notifyStats.lastAt > 0 ? notifyStats.lastAt : null,
+      lastError: notifyStats?.lastError ?? null,
+      activeSubagents: notifyStats?.activeSubagents ?? 0,
     },
   }
 }
